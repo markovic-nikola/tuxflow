@@ -298,6 +298,23 @@ fn main() -> iced::Result {
     // running window and exits. Keys are normalized HERE, against this
     // process's cwd — the instance would resolve a relative path against
     // its own.
+    //
+    // Options are answered before that: every argument is otherwise a
+    // project, so `tuxflow --version` used to hand the running window a
+    // project called "--version" and save it into projects.toml.
+    for arg in std::env::args().skip(1).filter(|a| a.starts_with('-')) {
+        match arg.as_str() {
+            "-V" | "--version" => println!("tuxflow {}", env!("CARGO_PKG_VERSION")),
+            "-h" | "--help" => println!(
+                "Usage: tuxflow [PROJECT]...\n\n  PROJECT  a directory, a file:// URI or ssh://host/dir\n\n  -V, --version  print the version\n  -h, --help     print this help"
+            ),
+            _ => {
+                eprintln!("tuxflow: unknown option '{arg}' (try --help)");
+                std::process::exit(2);
+            }
+        }
+        return Ok(());
+    }
     let keys: Vec<String> = std::env::args()
         .skip(1)
         .map(|a| normalize_key(&a))

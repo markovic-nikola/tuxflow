@@ -559,17 +559,26 @@ pub fn list_live_sessions(host: &str) -> Vec<String> {
         .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
         .arg(host)
         .arg("--")
-        .arg(format!(
-            "tmux -L {TMUX_SOCKET} list-sessions -F '#{{session_name}}' 2>/dev/null; true"
-        ))
+        .arg(live_sessions_command())
         .output();
     match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(str::to_string)
-            .collect(),
+        Ok(o) => parse_live_sessions(&o.stdout),
         Err(_) => Vec::new(),
     }
+}
+
+/// What [`list_live_sessions`] runs on the host; the launch probe runs the
+/// same line inside its single round trip.
+pub(crate) fn live_sessions_command() -> String {
+    format!("tmux -L {TMUX_SOCKET} list-sessions -F '#{{session_name}}' 2>/dev/null; true")
+}
+
+pub(crate) fn parse_live_sessions(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Startup-time token unique to this app run: keeps remote file names from

@@ -384,3 +384,296 @@ impl SshFs {
             .collect()
     }
 }
+
+#[derive(Debug)]
+pub enum SnapshotError {
+    /// The host answered: the project directory does not exist.
+    NoDir,
+    /// ssh failed, or the answer was cut short.
+    Unreachable(String),
+}
+
+/// What [`SshFs::snapshot`] brought back.
+pub struct Snapshot {
+    pub fs: SnapshotFs,
+    /// stdout of each extra command, by the name it was passed under.
+    pub extra: std::collections::HashMap<String, Vec<u8>>,
+}
+
+/// What [`snapshot_many`] brought back.
+pub struct SnapshotBatch {
+    /// One per root asked, in order; `None` where the directory is not
+    /// there.
+    pub roots: Vec<Option<SnapshotFs>>,
+    pub extra: std::collections::HashMap<String, Vec<u8>>,
+}
+
+/// A project's files as ONE ssh round trip saw them. Every path the
+/// snapshot covered answers from memory; anything else asks the host, so a
+/// caller that outgrows its manifest gets slower, never wrong.
+pub struct SnapshotFs {
+    live: SshFs,
+    /// Absolute paths the snapshot asked about.
+    known: std::collections::HashSet<String>,
+    present: std::collections::HashSet<String>,
+    contents: std::collections::HashMap<String, String>,
+}
+
+/// Fetch in one round trip, for EVERY project root in `roots` on `host`:
+/// the content of each of `reads`, the existence of each of `reads` and
+/// `exists` (all relative to the root) — plus the output of every `extra`
+/// (name, shell command), run once.
+///
+/// A workspace load pays per round trip (~80 ms each over the mux), and
+/// cannot buy its way out with parallelism: the shared connection carries
+/// the user's terminals too, and past the host's `MaxSessions` each extra
+/// channel is refused and falls back to a whole new connection (~0.8 s).
+/// Asked one question at a time, 49 projects took ten seconds to appear;
+/// asked together they take one answer.
+///
+/// The answers come back framed by a per-call boundary line; each section
+/// opens with a newline of its own, so a file without a trailing newline
+/// still reads back byte for byte. `Err` = ssh failed or the answer was
+/// cut short, for all roots alike.
+pub fn snapshot_many(
+    host: &str,
+    roots: &[&str],
+    reads: &[&str],
+    exists: &[&str],
+    extra: &[(&str, &str)],
+) -> Result<SnapshotBatch, String> {
+    let boundary = format!(
+        "--tuxflow-{:016x}-{:x}--",
+        super::run_token(),
+        super::next_seq()
+    );
+    let trimmed: Vec<&str> = roots.iter().map(|r| r.trim_end_matches('/')).collect();
+    let out = SshFs::new(host, "")
+        .ssh_exec(&snapshot_script(&boundary, &trimmed, reads, exists, extra))
+        .map_err(|e| format!("Failed to run ssh: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Could not connect to {host}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let sections = parse_sections(&out.stdout, &boundary);
+    if sections.last().map(|(header, _)| *header) != Some("end") {
+        return Err(format!("Incomplete answer from {host}"));
+    }
+
+    let mut missing = std::collections::HashSet::new();
+    let mut present = std::collections::HashSet::new();
+    let mut contents = std::collections::HashMap::new();
+    let mut extras = std::collections::HashMap::new();
+    for (header, body) in sections {
+        let (kind, arg) = header.split_once(' ').unwrap_or((header, ""));
+        match kind {
+            "nodir" => {
+                missing.insert(arg);
+            }
+            "exists" => {
+                present.insert(arg);
+            }
+            // Invalid UTF-8 stays out: the path is known and has no
+            // content, which reads as an error — what a live read of it
+            // reports too.
+            "file" => {
+                if let Ok(text) = std::str::from_utf8(body) {
+                    contents.insert(arg, text);
+                }
+            }
+            "extra" => {
+                extras.insert(arg.to_string(), body.to_vec());
+            }
+            _ => {}
+        }
+    }
+    let roots = roots
+        .iter()
+        .zip(&trimmed)
+        .map(|(root, trimmed)| {
+            if missing.contains(trimmed) {
+                return None;
+            }
+            let live = SshFs::new(host, *root);
+            let known: std::collections::HashSet<String> =
+                reads.iter().chain(exists).map(|r| live.abs(r)).collect();
+            Some(SnapshotFs {
+                present: known
+                    .iter()
+                    .filter(|abs| present.contains(abs.as_str()))
+                    .cloned()
+                    .collect(),
+                contents: known
+                    .iter()
+                    .filter_map(|abs| Some((abs.clone(), contents.get(abs.as_str())?.to_string())))
+                    .collect(),
+                known,
+                live,
+            })
+        })
+        .collect();
+    Ok(SnapshotBatch {
+        roots,
+        extra: extras,
+    })
+}
+
+/// The remote half of [`snapshot_many`]. Plain `for`/`test`/`printf` only —
+/// it runs under whatever the login shell is — and the roots are looped
+/// over, not multiplied into the path lists: a workspace's worth of
+/// absolute paths would outgrow what one command line may carry.
+fn snapshot_script(
+    boundary: &str,
+    roots: &[&str],
+    reads: &[&str],
+    exists: &[&str],
+    extra: &[(&str, &str)],
+) -> String {
+    let open = |kind: &str, arg: &str| {
+        format!(
+            "printf '\\n%s %s %s\\n' {} {kind} {arg}",
+            sh_quote(boundary)
+        )
+    };
+    let quoted = |items: &mut dyn Iterator<Item = &&str>| {
+        items.map(|i| sh_quote(i)).collect::<Vec<_>>().join(" ")
+    };
+    let mut script = String::new();
+    for (name, command) in extra {
+        script.push_str(&format!("{}; {command}; ", open("extra", &sh_quote(name))));
+    }
+    if !roots.is_empty() {
+        script.push_str(&format!(
+            "for r in {}; do if test -d \"$r\"; then ",
+            quoted(&mut roots.iter())
+        ));
+        if !reads.is_empty() || !exists.is_empty() {
+            script.push_str(&format!(
+                "for f in {}; do test -e \"$r/$f\" && {}; done; ",
+                quoted(&mut reads.iter().chain(exists)),
+                open("exists", "\"$r/$f\"")
+            ));
+        }
+        if !reads.is_empty() {
+            script.push_str(&format!(
+                "for f in {}; do test -f \"$r/$f\" && test -r \"$r/$f\" && {{ {}; head -c {REMOTE_READ_CAP} -- \"$r/$f\"; }}; done; ",
+                quoted(&mut reads.iter()),
+                open("file", "\"$r/$f\"")
+            ));
+        }
+        script.push_str(&format!(
+            "true; else {}; fi; done; ",
+            open("nodir", "\"$r\"")
+        ));
+    }
+    script.push_str(&open("end", "''"));
+    script
+}
+
+impl SshFs {
+    /// [`snapshot_many`] for this one project.
+    pub fn snapshot(
+        &self,
+        reads: &[&str],
+        exists: &[&str],
+        extra: &[(&str, &str)],
+    ) -> Result<Snapshot, SnapshotError> {
+        let batch = snapshot_many(&self.host, &[&self.root], reads, exists, extra)
+            .map_err(SnapshotError::Unreachable)?;
+        match batch.roots.into_iter().next().flatten() {
+            Some(fs) => Ok(Snapshot {
+                fs,
+                extra: batch.extra,
+            }),
+            None => Err(SnapshotError::NoDir),
+        }
+    }
+}
+
+/// Split a framed answer into (header, body) pairs. A body ends where the
+/// next section's own leading newline begins.
+fn parse_sections<'a>(out: &'a [u8], boundary: &str) -> Vec<(&'a str, &'a [u8])> {
+    let needle = format!("\n{boundary} ").into_bytes();
+    let starts: Vec<usize> = out
+        .windows(needle.len())
+        .enumerate()
+        .filter_map(|(i, w)| (w == needle.as_slice()).then_some(i))
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(n, &start)| {
+            let end = starts.get(n + 1).copied().unwrap_or(out.len());
+            let section = &out[start + needle.len()..end];
+            let header_len = section.iter().position(|&b| b == b'\n')?;
+            let header = std::str::from_utf8(&section[..header_len]).ok()?;
+            Some((header.trim_end(), &section[header_len + 1..]))
+        })
+        .collect()
+}
+
+impl ProjectFs for SnapshotFs {
+    fn read_to_string(&self, rel: &str) -> std::io::Result<String> {
+        let abs = self.live.abs(rel);
+        match self.contents.get(&abs) {
+            Some(text) => Ok(text.clone()),
+            None if self.known.contains(&abs) => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{}:{rel} is not a readable text file", self.live.host),
+            )),
+            None => self.live.read_to_string(rel),
+        }
+    }
+
+    fn exists(&self, rel: &str) -> bool {
+        let abs = self.live.abs(rel);
+        if self.known.contains(&abs) {
+            self.present.contains(&abs)
+        } else {
+            self.live.exists(rel)
+        }
+    }
+
+    fn exists_many(&self, rels: &[&str]) -> Vec<bool> {
+        if rels.iter().all(|r| self.known.contains(&self.live.abs(r))) {
+            rels.iter().map(|r| self.exists(r)).collect()
+        } else {
+            self.live.exists_many(rels)
+        }
+    }
+
+    fn exists_many_nonempty(&self, rels: &[&str]) -> Vec<bool> {
+        self.live.exists_many_nonempty(rels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_sections;
+
+    #[test]
+    fn sections_keep_bodies_byte_for_byte() {
+        let out = b"\n--b-- extra sessions\ntf-a\ntf-b\n\n--b-- exists /p/a.json\n\n--b-- file /p/a.json\n{\"no\": \"newline\"}\n--b-- file /p/b\nline\n\n--b-- end \n";
+        let sections = parse_sections(out, "--b--");
+        assert_eq!(
+            sections,
+            vec![
+                ("extra sessions", &b"tf-a\ntf-b\n"[..]),
+                ("exists /p/a.json", &b""[..]),
+                ("file /p/a.json", &b"{\"no\": \"newline\"}"[..]),
+                ("file /p/b", &b"line\n"[..]),
+                ("end", &b""[..]),
+            ]
+        );
+    }
+
+    /// A connection that drops mid-answer leaves no `end`; the caller
+    /// reads that as unreachable rather than as a project with no files.
+    #[test]
+    fn a_cut_answer_has_no_end_section() {
+        let sections = parse_sections(b"\n--b-- exists /p/a\n\n--b-- file /p/a\nhal", "--b--");
+        assert_ne!(sections.last().map(|s| s.0), Some("end"));
+    }
+}

@@ -63,6 +63,37 @@ const RULES: &[StackRule] = &[
     },
 ];
 
+/// Which lockfile names the package manager, in `PackageManager::detect`'s
+/// order.
+const LOCKFILES: &[&str] = &["yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock"];
+/// Laravel's "vite config but no package.json" question, in `detect_php`'s
+/// order.
+const LARAVEL_VITE_CHECKS: &[&str] = &["vite.config.js", "vite.config.ts", "package.json"];
+const RAILS_BIN: &str = "bin/rails";
+
+/// Every path detection may ask a [`ProjectFs`] about, so a remote probe
+/// can fetch them all in ONE round trip (`SshFs::snapshot`) instead of one
+/// per question. Built from the same tables and constants the rules read,
+/// and a path missing here still resolves — it just costs a round trip of
+/// its own (`detection_over_a_snapshot_asks_the_host_nothing_more` pins
+/// that none is).
+pub struct ProbeManifest {
+    /// Files whose content is read.
+    pub reads: Vec<&'static str>,
+    /// Paths only tested for existence.
+    pub exists: Vec<&'static str>,
+}
+
+pub fn probe_manifest() -> ProbeManifest {
+    let mut exists: Vec<&'static str> = LOCKFILES.to_vec();
+    exists.extend(LARAVEL_VITE_CHECKS);
+    exists.push(RAILS_BIN);
+    ProbeManifest {
+        reads: RULES.iter().map(|r| r.marker_file).collect(),
+        exists,
+    }
+}
+
 pub fn detect_stacks(project_dir: &Path) -> Vec<DetectedStack> {
     detect_stacks_fs(&LocalFs::new(project_dir))
 }
@@ -184,7 +215,7 @@ enum PackageManager {
 
 impl PackageManager {
     fn detect(fs: &dyn ProjectFs) -> Self {
-        let present = fs.exists_many(&["yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock"]);
+        let present = fs.exists_many(LOCKFILES);
         if present[0] {
             Self::Yarn
         } else if present[1] {
@@ -302,7 +333,7 @@ fn detect_php(fs: &dyn ProjectFs, content: &str) -> Vec<ProcessConfig> {
             // manager (bun/pnpm/…) — suggesting it here too would duplicate
             // that with a hardcoded npm. Only step in when there's a vite
             // config but no package.json to detect from.
-            let checks = fs.exists_many(&["vite.config.js", "vite.config.ts", "package.json"]);
+            let checks = fs.exists_many(LARAVEL_VITE_CHECKS);
             if (checks[0] || checks[1]) && !checks[2] {
                 procs.push(make_process("vite dev", "npm run dev", true));
             }
@@ -333,7 +364,7 @@ fn detect_php(fs: &dyn ProjectFs, content: &str) -> Vec<ProcessConfig> {
 }
 
 fn detect_ruby(fs: &dyn ProjectFs, _content: &str) -> Vec<ProcessConfig> {
-    if fs.exists("bin/rails") {
+    if fs.exists(RAILS_BIN) {
         vec![
             make_process("Rails server", "bin/rails server", true),
             make_process("Rails console", "bin/rails console", false),

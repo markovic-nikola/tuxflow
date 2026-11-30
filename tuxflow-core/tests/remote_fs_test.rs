@@ -9,8 +9,9 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use tuxflow_core::detect::detector::detect_stacks_fs;
-use tuxflow_core::remote::fs::{ProjectFs, SshFs, remote_dir_exists};
+use tuxflow_core::detect::detector::{DetectedStack, detect_stacks_fs, probe_manifest};
+use tuxflow_core::remote::fs::{ProjectFs, SnapshotError, SshFs, remote_dir_exists};
+use tuxflow_core::remote::probe::{ProbeError, probe_remote};
 use tuxflow_core::remote::{list_live_sessions, sh_quote, wrap_remote_command};
 
 /// Install a fake `ssh` (once per test process) that runs the remote command
@@ -200,6 +201,158 @@ fn ssh_fs_end_to_end_via_fake_ssh() {
         .find(|p| p.name == "dev")
         .unwrap();
     assert_eq!(dev.command, "pnpm dev");
+}
+
+/// (name, command) of everything detection suggested, for comparing runs.
+fn suggestions(stacks: &[DetectedStack]) -> Vec<(String, String, String)> {
+    stacks
+        .iter()
+        .flat_map(|s| {
+            s.suggested_processes
+                .iter()
+                .map(|p| (s.name.clone(), p.name.clone(), p.command.clone()))
+        })
+        .collect()
+}
+
+/// The launch probe's whole point is ONE round trip per project, which
+/// holds only while `probe_manifest` names every path detection asks
+/// about. Each fixture leans on a nested question (lockfile, vite config,
+/// bin/rails); the project is deleted between the snapshot and the
+/// detection, so an answer the snapshot lacks would come back "absent"
+/// from the host and change the result.
+#[test]
+fn detection_over_a_snapshot_asks_the_host_nothing_more() {
+    install_fake_ssh();
+    let fixtures: &[&[(&str, &str)]] = &[
+        &[
+            (
+                "package.json",
+                r#"{"scripts":{"dev":"vite","lint":"eslint ."}}"#,
+            ),
+            ("yarn.lock", ""),
+        ],
+        &[
+            ("package.json", r#"{"scripts":{"dev":"vite"}}"#),
+            ("bun.lock", ""),
+        ],
+        &[
+            (
+                "composer.json",
+                r#"{"require":{"laravel/framework":"^11.0"},"scripts":{"pint":"pint"}}"#,
+            ),
+            ("vite.config.ts", ""),
+        ],
+        &[
+            ("Gemfile", "source 'https://rubygems.org'\n"),
+            ("bin/rails", ""),
+        ],
+        // No trailing newline: the framing must not eat or add a byte.
+        &[
+            ("Makefile", "build:\n\tcc main.c\ntest:\n\t./run"),
+            ("Cargo.toml", "[package]\nname = \"x\"\n"),
+        ],
+    ];
+    for files in fixtures {
+        let project = TempDir::new().unwrap();
+        for (rel, content) in *files {
+            let path = project.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        let sshfs = SshFs::new("testhost", project.path().to_string_lossy());
+        let live = suggestions(&detect_stacks_fs(&sshfs));
+        assert!(!live.is_empty(), "fixture {files:?} detects nothing");
+
+        let manifest = probe_manifest();
+        let snapshot = sshfs
+            .snapshot(&manifest.reads, &manifest.exists, &[("hello", "echo hi")])
+            .unwrap_or_else(|e| panic!("snapshot failed: {e:?}"));
+        assert_eq!(snapshot.extra["hello"], b"hi\n");
+        for (rel, content) in *files {
+            if manifest.reads.contains(rel) {
+                assert_eq!(&snapshot.fs.read_to_string(rel).unwrap(), content);
+            }
+        }
+        drop(project);
+        assert_eq!(suggestions(&detect_stacks_fs(&snapshot.fs)), live);
+    }
+}
+
+#[test]
+fn snapshot_tells_a_missing_directory_from_a_dead_host() {
+    install_fake_ssh();
+    let project = TempDir::new().unwrap();
+    let gone = format!("{}/nope", project.path().display());
+    assert!(matches!(
+        SshFs::new("testhost", &gone).snapshot(&["a"], &[], &[]),
+        Err(SnapshotError::NoDir)
+    ));
+    assert!(matches!(
+        probe_remote("testhost", &gone, false),
+        Err(ProbeError::Invalid(_))
+    ));
+}
+
+#[test]
+fn probe_reads_an_authored_config_in_the_same_round_trip() {
+    install_fake_ssh();
+    let project = TempDir::new().unwrap();
+    seed_project(project.path());
+    let probe = probe_remote("testhost", &project.path().to_string_lossy(), false)
+        .unwrap_or_else(|e| panic!("probe failed: {e}"));
+    assert_eq!(probe.config.unwrap().project.name, "remote-app");
+    assert!(probe.stacks.is_empty());
+
+    // Without one, the same probe detects.
+    fs::remove_file(project.path().join("tuxflow.toml")).unwrap();
+    let probe = probe_remote("testhost", &project.path().to_string_lossy(), false)
+        .unwrap_or_else(|e| panic!("probe failed: {e}"));
+    assert!(probe.config.is_none());
+    assert!(
+        probe.stacks[0]
+            .suggested_processes
+            .iter()
+            .any(|p| p.command == "pnpm dev")
+    );
+}
+
+/// A workspace load: one probe per project, all at once. They are grouped
+/// into shared round trips behind the callers' backs, and each caller
+/// must still get ITS project's answer — a missing directory included.
+#[test]
+fn concurrent_probes_of_one_host_each_get_their_own_answer() {
+    install_fake_ssh();
+    let workspace = TempDir::new().unwrap();
+    let workers: Vec<_> = (0..24)
+        .map(|n| {
+            let dir = workspace.path().join(format!("p{n}"));
+            if n % 6 != 5 {
+                fs::create_dir(&dir).unwrap();
+                fs::write(
+                    dir.join("tuxflow.toml"),
+                    format!("[project]\nname = \"app-{n}\"\n"),
+                )
+                .unwrap();
+            }
+            std::thread::spawn(move || {
+                (n, probe_remote("batchhost", &dir.to_string_lossy(), false))
+            })
+        })
+        .collect();
+    for worker in workers {
+        let (n, result) = worker.join().unwrap();
+        match result {
+            Ok(probe) => {
+                assert_ne!(n % 6, 5);
+                assert_eq!(probe.config.unwrap().project.name, format!("app-{n}"));
+            }
+            Err(e) => {
+                assert_eq!(n % 6, 5, "project {n} failed: {e}");
+                assert!(matches!(e, ProbeError::Invalid(_)));
+            }
+        }
+    }
 }
 
 #[test]

@@ -6,7 +6,10 @@
 use crate::config::loader;
 use crate::config::schema::TuxFlowConfig;
 use crate::detect::detector::{self, DetectedStack};
-use crate::remote::fs::{ProjectFs, SshFs, remote_dir_exists};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, mpsc};
+
+use crate::remote::fs::{ProjectFs, snapshot_many};
 
 /// Unreachable is retryable (host down, network); Invalid is not (bad dir,
 /// broken config) — the distinction drives background-retry policy.
@@ -32,24 +35,160 @@ pub struct RemoteProbe {
     pub live_sessions: Vec<String>,
 }
 
-pub fn probe_remote(host: &str, dir: &str, conservative: bool) -> Result<RemoteProbe, ProbeError> {
-    // Held for the whole probe (existence check, session list, config
-    // read), so a workspace load can't open more ssh channels than the
-    // host's MaxSessions allows.
-    let _permit = crate::remote::ssh_permit();
+/// The name the probe's session listing travels under in its snapshot.
+const SESSIONS: &str = "sessions";
 
-    match remote_dir_exists(host, dir) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(ProbeError::Invalid(format!(
-                "No such directory on {host}: {dir}"
-            )));
+/// Most projects one round trip carries: bounds the answer (every marker
+/// file of every project in it) and the command line.
+const MAX_BATCH: usize = 64;
+
+type ProbeResult = Result<RemoteProbe, ProbeError>;
+
+struct Request {
+    dir: String,
+    conservative: bool,
+    reply: mpsc::Sender<ProbeResult>,
+}
+
+#[derive(Default)]
+struct HostQueue {
+    waiting: Vec<Request>,
+    /// Some caller is draining this queue right now.
+    led: bool,
+}
+
+static QUEUES: LazyLock<Mutex<HashMap<String, HostQueue>>> = LazyLock::new(Default::default);
+
+fn queues() -> std::sync::MutexGuard<'static, HashMap<String, HostQueue>> {
+    QUEUES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ends a leader's turn if it ends by unwinding. Requests still waiting
+/// are dropped with the queue, which their callers read as unreachable — a
+/// leader that panicked must not leave the host unprobeable for good.
+struct Lead<'a> {
+    host: &'a str,
+    stepped_down: bool,
+}
+
+impl Drop for Lead<'_> {
+    fn drop(&mut self) {
+        if !self.stepped_down {
+            queues().remove(self.host);
         }
-        Err(e) => return Err(ProbeError::Unreachable(e)),
     }
-    let live_sessions = crate::remote::list_live_sessions(host);
-    let fs = SshFs::new(host, dir);
-    if let Ok(content) = fs.read_to_string("tuxflow.toml") {
+}
+
+/// Probe one remote project. Blocking — worker threads only.
+///
+/// Probes of the same host that are waiting at the same moment travel in
+/// ONE ssh round trip (`fs::snapshot_many`): a workspace load fires one
+/// probe per project, and a round trip each — let alone the seven each it
+/// used to be — is what made 49 projects take ten seconds to appear. The
+/// first caller in leads: it serves whatever has queued, itself included,
+/// batch after batch until the queue is empty; everyone else just waits
+/// for their answer. So callers keep asking per project, retries included,
+/// and the grouping needs no cooperation from them.
+pub fn probe_remote(host: &str, dir: &str, conservative: bool) -> ProbeResult {
+    let (reply, answer) = mpsc::channel();
+    let lead = {
+        let mut queues = queues();
+        let queue = queues.entry(host.to_string()).or_default();
+        queue.waiting.push(Request {
+            dir: dir.to_string(),
+            conservative,
+            reply,
+        });
+        !std::mem::replace(&mut queue.led, true)
+    };
+    if lead {
+        let mut lead = Lead {
+            host,
+            stepped_down: false,
+        };
+        loop {
+            let batch: Vec<Request> = {
+                let mut queues = queues();
+                let waiting = queues.get_mut(host).map(|q| &mut q.waiting);
+                match waiting {
+                    Some(waiting) if !waiting.is_empty() => {
+                        let take = waiting.len().min(MAX_BATCH);
+                        waiting.drain(..take).collect()
+                    }
+                    // Stepping down under the same lock that found the
+                    // queue empty: a request arriving after this finds no
+                    // leader and takes over, never a queue nobody serves.
+                    _ => {
+                        queues.remove(host);
+                        lead.stepped_down = true;
+                        break;
+                    }
+                }
+            };
+            // The permit still caps what a workspace load opens against
+            // the host's MaxSessions — one channel per host now.
+            let _permit = crate::remote::ssh_permit();
+            let results = probe_batch(host, &batch);
+            for (request, result) in batch.into_iter().zip(results) {
+                let _ = request.reply.send(result);
+            }
+        }
+    }
+    answer.recv().unwrap_or_else(|_| {
+        Err(ProbeError::Unreachable(format!(
+            "Probe of {host} was interrupted"
+        )))
+    })
+}
+
+/// One round trip for the whole batch: each directory's existence, the
+/// host's session list, and per project tuxflow.toml plus everything
+/// detection reads.
+fn probe_batch(host: &str, batch: &[Request]) -> Vec<ProbeResult> {
+    let manifest = detector::probe_manifest();
+    let mut reads = vec![loader::CONFIG_FILE];
+    reads.extend(&manifest.reads);
+    let roots: Vec<&str> = batch.iter().map(|r| r.dir.as_str()).collect();
+    let snapshot = match snapshot_many(
+        host,
+        &roots,
+        &reads,
+        &manifest.exists,
+        &[(SESSIONS, &crate::remote::live_sessions_command())],
+    ) {
+        Ok(snapshot) => snapshot,
+        Err(msg) => {
+            return batch
+                .iter()
+                .map(|_| Err(ProbeError::Unreachable(msg.clone())))
+                .collect();
+        }
+    };
+    let live_sessions = snapshot
+        .extra
+        .get(SESSIONS)
+        .map(|out| crate::remote::parse_live_sessions(out))
+        .unwrap_or_default();
+    batch
+        .iter()
+        .zip(snapshot.roots)
+        .map(|(request, fs)| match fs {
+            Some(fs) => probe_one(host, &fs, request.conservative, live_sessions.clone()),
+            None => Err(ProbeError::Invalid(format!(
+                "No such directory on {host}: {}",
+                request.dir
+            ))),
+        })
+        .collect()
+}
+
+fn probe_one(
+    host: &str,
+    fs: &dyn ProjectFs,
+    conservative: bool,
+    live_sessions: Vec<String>,
+) -> ProbeResult {
+    if let Ok(content) = fs.read_to_string(loader::CONFIG_FILE) {
         return match loader::load_config_str(&content) {
             Ok(config) => Ok(RemoteProbe {
                 config: Some(config),
@@ -62,9 +201,9 @@ pub fn probe_remote(host: &str, dir: &str, conservative: bool) -> Result<RemoteP
         };
     }
     let stacks = if conservative {
-        detector::detect_stacks_conservative_fs(&fs)
+        detector::detect_stacks_conservative_fs(fs)
     } else {
-        detector::detect_stacks_fs(&fs)
+        detector::detect_stacks_fs(fs)
     };
     Ok(RemoteProbe {
         config: None,

@@ -629,6 +629,9 @@ struct App {
     /// Space in a remote agent terminal is generated on the host, not
     /// forwarded byte-by-byte — see fork patch 22 for why.
     hold_relays: HashMap<u64, remote::hold::HoldRelay>,
+    /// Hosts whose clipboard-bridge prime is in flight — projects opening
+    /// meanwhile wait for its answer instead of asking again.
+    clip_priming: std::collections::HashSet<String>,
     /// The sync spinner's phase: a second [`Sweep`] chain at the same
     /// 20 fps cadence, alive only while `git_syncing` is non-empty. One
     /// chain serves however many syncs overlap.
@@ -1160,7 +1163,7 @@ enum Event {
     /// previous session left on the host must not be publishable as a
     /// fresh selection by the first gesture.
     TmuxClipPrimed {
-        project: u64,
+        host: String,
         hash: Option<u64>,
     },
     /// The auto-open timer fired: probe the run's ports before opening.
@@ -1342,6 +1345,7 @@ impl App {
             git_ui: None,
             git_syncing: std::collections::HashSet::new(),
             hold_relays: HashMap::new(),
+            clip_priming: std::collections::HashSet::new(),
             sync_spin: Sweep::default(),
             git_fetching: std::collections::HashMap::new(),
             git_ticks: 0,
@@ -1590,18 +1594,26 @@ impl App {
     /// project load, for the same reason: `fetch_tmux_buffer` always
     /// answers with the newest buffer on the host, however old, and only
     /// this hash keeps a leftover one from riding the first gesture.
-    fn prime_clip_bridge(&self, pidx: usize) -> Task<Event> {
+    ///
+    /// The buffer belongs to the HOST's tmux server, so projects opening
+    /// together share one fetch (`clip_priming`): a workspace of 49 on one
+    /// host used to ask 49 times, each holding an ssh permit the probes
+    /// were queueing for.
+    fn prime_clip_bridge(&mut self, pidx: usize) -> Task<Event> {
         let Some(host) = self.projects[pidx].location.host().map(String::from) else {
             return Task::none();
         };
-        let id = self.projects[pidx].id;
+        if !self.clip_priming.insert(host.clone()) {
+            return Task::none();
+        }
+        let asked = host.clone();
         Task::perform(
             tokio::task::spawn_blocking(move || {
                 let _permit = remote::ssh_permit();
-                remote::fetch_tmux_buffer(&host).map(|b| remote::fnv64(&b.text))
+                remote::fetch_tmux_buffer(&asked).map(|b| remote::fnv64(&b.text))
             }),
             move |hash| Event::TmuxClipPrimed {
-                project: id,
+                host: host.clone(),
                 hash: hash.ok().flatten(),
             },
         )
@@ -6280,11 +6292,17 @@ impl App {
                 };
                 self.schedule_poll(pidx)
             }
-            Event::TmuxClipPrimed { project, hash } => {
-                if let Some(pidx) = self.project_index(project)
-                    && let Some(hash) = hash
-                {
-                    self.projects[pidx].clip_seen = hash;
+            Event::TmuxClipPrimed { host, hash } => {
+                self.clip_priming.remove(&host);
+                if let Some(hash) = hash {
+                    // Every project that opened while the fetch was out and
+                    // has published nothing since.
+                    for project in &mut self.projects {
+                        if project.location.host() == Some(host.as_str()) && project.clip_seen == 0
+                        {
+                            project.clip_seen = hash;
+                        }
+                    }
                 }
                 Task::none()
             }

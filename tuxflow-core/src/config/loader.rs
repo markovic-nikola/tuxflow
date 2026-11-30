@@ -13,8 +13,11 @@ pub enum ConfigError {
     Parse(#[from] toml::de::Error),
 }
 
+/// The project config's name in a project root.
+pub const CONFIG_FILE: &str = "tuxflow.toml";
+
 pub fn find_config(project_dir: &Path) -> Option<PathBuf> {
-    let config_path = project_dir.join("tuxflow.toml");
+    let config_path = project_dir.join(CONFIG_FILE);
     if config_path.exists() {
         Some(config_path)
     } else {

@@ -21,6 +21,7 @@ Built in Rust on [iced](https://iced.rs) with its own terminal widget (an [alacr
 - **Voice input for remote agents** — Optional microphone bridge so an agent running on a server records through this machine's mic over the same SSH connection (Settings → Tools → Agents)
 - **Multi-project workspace** — Open multiple projects in one window with expandable sidebar sections, optional recently-used-first sorting, and a filter that narrows both projects and processes
 - **Remote projects (SSH)** — Open a project that lives on another machine: processes run on the host inside persistent tmux sessions, so dropped connections and app restarts just detach and reattach — dev servers keep running. Detected ports auto-tunnel to localhost, clipboard and image paste bridge both ways, and git, stack detection, and project icons all work over the same shared connection
+- **Agents on your phone** — Remote projects get a small terminal picker on the host, `tuxflow-agents`: ssh in from any phone client to see your agents, attach with one keypress, start a stopped one, and hear any agent's bell. The desktop picks up what you started there
 - **SSH connections** — Connect to remote hosts from `~/.ssh/config`, managed like any other process
 - **Embedded terminals** — Alacritty-grade terminals with true color, mouse support, scrollback search and clickable URLs
 - **Auto-restart** — Crashed processes restart automatically with exponential backoff
@@ -156,6 +157,27 @@ The "waiting for input" notification is triggered by the agent's **terminal bell
    ```
 
 Agents that never ring can use **Silence-based Fallback** in Settings → Notifications instead, which notifies after N seconds of no output. **Suppress When Focused** skips notifications for the terminal you are currently looking at.
+
+### Agents on your phone
+
+For every remote project, TuxFlow installs `tuxflow-agents` into the host's `~/.local/bin`. Run it over ssh from any phone client (Termius, JuiceSSH, Termux, Blink…) to steer your agents without the desktop:
+
+```bash
+ssh your-host -t '~/.local/bin/tuxflow-agents'
+```
+
+- **One keypress** attaches to an agent's session; detach (`Ctrl+b d`) to come back to the list
+- **`n`** starts a stopped agent, in the same session the desktop's ▶ would use — the desktop shows it running within a few seconds
+- **Bells from every agent** reach the phone, not only the one you're attached to, so you hear when any of them finishes (set up the bell as in [Agent notifications](#agent-notifications))
+- **Only agents** are listed — dev servers and terminals stay on the desktop
+
+The list is built from what the desktop knows, so open each project in TuxFlow once before using it from the phone.
+
+To land in the picker on every login from the phone, give the phone its own SSH key and put a forced command in front of it in the host's `~/.ssh/authorized_keys`. Commands the client runs itself (`scp`, `mosh-server`) still pass through, and quitting the picker drops to a shell:
+
+```
+command="if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/bash -lc \"$SSH_ORIGINAL_COMMAND\"; fi; ~/.local/bin/tuxflow-agents; exec /bin/bash -l" ssh-ed25519 AAAA... phone
+```
 
 ## Keyboard Shortcuts
 

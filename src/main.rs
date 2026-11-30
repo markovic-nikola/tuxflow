@@ -10198,6 +10198,7 @@ impl App {
                 &project.location.dir_str(),
                 &entries,
             );
+            remote::launch::ensure_picker(host);
             remote::launch::submit(host, &key, script);
             self.projects[pidx].launch_fingerprint = fingerprint;
         }

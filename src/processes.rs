@@ -566,7 +566,7 @@ pub fn configured_label(config: &ProcessConfig) -> &str {
 /// What a project's launch list is built from, hashed without allocating —
 /// checked on every event like the MCP snapshots, republished only when it
 /// moves. Status is deliberately absent: the list says what CAN start, and
-/// `tf` asks tmux what is running.
+/// the picker asks tmux what is running.
 pub fn launch_fingerprint<'a>(
     project_name: &str,
     mcp_socket: Option<&str>,

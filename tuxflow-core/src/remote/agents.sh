@@ -1,0 +1,460 @@
+#!/usr/bin/env bash
+# tuxflow-agents — the TuxFlow agents running on this host, for a phone.
+#
+# TuxFlow installs this into ~/.local/bin on every remote host it opens
+# projects on (core `remote/launch.rs`, which embeds this file); edit it
+# there, not on a host — the next install replaces it.
+#
+# Over ssh from a phone: one keypress attaches to an agent's session,
+# detaching (Ctrl+b d) brings the list back, q quits. The list redraws
+# every 15 s so the working/idle marks stay current, and at once when an
+# agent rings. n starts a stopped agent: pick the project, then the agent.
+#
+#   tuxflow-agents          interactive picker
+#   tuxflow-agents --list   print the running agents once and exit
+#
+# Agents only: a phone is for steering them, and dev servers and terminals
+# are noise there. The kind comes from the launch files' category header,
+# so a session no launch list knows (its project was removed from TuxFlow)
+# is not shown either.
+#
+# A bell in ANY agent's session reaches the phone, not just the one it is
+# attached to (Claude Code rings when it finishes, with
+# preferredNotifChannel = terminal_bell): tmux would only ring the clients
+# of the ringing session, so the picker sets the server's alert-bell hook
+# to call `tuxflow-agents --bell <session>`, which rings every terminal a
+# picker is running on. Only those — the desktop's own clients never hear
+# another session's bell, or TuxFlow would notify for the wrong agent.
+#
+# Running sessions come from tmux: TuxFlow runs every remote process in its
+# own session on the `tuxflow` server, named tf-<process>-<hash> and started
+# in the project directory.
+#
+# Starting comes from TuxFlow's launch lists (core `remote/launch.rs`): the
+# desktop app writes, per project, the exact script its own spawn runs here,
+# under ~/.local/state/tuxflow/launch/<project>/. Running one gives the same
+# session name, environment and exit handling as pressing ▶ on the desktop,
+# which then adopts the session and shows it running. Nothing about session
+# names or the tmux setup is worked out here — only the file headers are
+# read, and FORMAT below must match core's `launch::FORMAT`.
+#
+# Testing: point it at a scratch server, never the live one —
+#   TUXFLOW_TMUX_SOCKET=scratch TUXFLOW_LAUNCH_DIR=/tmp/lists tuxflow-agents --list
+# (core's tests/agents_picker_test.rs does exactly that).
+
+set -u
+shopt -s extglob
+
+LIVE_SOCK=tuxflow
+SOCK=${TUXFLOW_TMUX_SOCKET:-$LIVE_SOCK}                       # override only to test against a scratch server
+LAUNCH=${TUXFLOW_LAUNCH_DIR:-$HOME/.local/state/tuxflow/launch} # likewise
+FORMAT="# tuxflow-launch 1"
+# The pane title goes last: it is free text and may itself contain a '|'.
+FMT='#{session_id}|#{session_name}|#{session_path}|#{session_attached}|#{session_activity}|#{host}|#{pane_title}'
+WORKING_SECS=5 # output within this window = "working", as TuxFlow's own signal
+REFRESH_SECS=15 # list redraw; r redraws at once
+STATE=$HOME/.local/state/tuxflow/agents
+CLIENTS=$STATE/clients # <picker pid> -> its terminal, for --bell to ring
+RANG=$STATE/rang       # <session>, touched by --bell, cleared on attach
+SELF=$(realpath -s "$0")
+
+# The alert-bell hook names the picker that set it, and on the live server
+# that may only be the installed one: a copy run from elsewhere (a test, an
+# old checkout) would take the hook over on its first redraw, and once that
+# copy was deleted every bell failed with 127 into whatever pane was open.
+# A copy still owns the hook of a scratch server it was pointed at.
+# "Installed" is what PATH finds, else where TuxFlow installs it (a bare
+# `ssh host cmd` has no ~/.local/bin on PATH, and that is exactly how a
+# test copy gets run); with neither present this one is all there is.
+INSTALLED=$(command -v tuxflow-agents 2>/dev/null) || INSTALLED=$HOME/.local/bin/tuxflow-agents
+OWNS_HOOK=1
+if [[ $SOCK == "$LIVE_SOCK" && -e $INSTALLED && $(realpath "$INSTALLED") != "$(realpath "$0")" ]]; then
+    OWNS_HOOK=0
+fi
+
+if [[ -t 1 ]]; then
+    B=$'\e[1m' D=$'\e[2m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' O=$'\e[0m'
+else
+    B= D= G= Y= R= O=
+fi
+
+ids=()
+names=()
+declare -A titles=() # session name -> sidebar title, from the launch lists
+declare -A kinds=()  # session name -> category (agent, command, ...), likewise
+declare -A live=()   # session name -> 1 while tmux has it
+
+cls() { clear 2>/dev/null || printf '\e[H\e[2J'; }
+
+# Server-global setup, done before every attach and on every redraw because
+# the server may have restarted since (TuxFlow starts it with -f /dev/null).
+# A server that does not exist yet (a launch script starts it) gets it on
+# the next redraw.
+#
+# Phone keyboards (Termius's on-screen Ctrl) often keep Ctrl held for the
+# key after it, so Ctrl+b d arrives as Ctrl+b Ctrl+d: bind that to detach
+# too. Plain Ctrl+b d always works.
+prime() {
+    tmux -L "$SOCK" bind-key -T prefix C-d detach-client 2>/dev/null
+    ((OWNS_HOOK)) || return 0
+    tmux -L "$SOCK" set-hook -g alert-bell \
+        "run-shell -b \"TUXFLOW_TMUX_SOCKET=$SOCK $SELF --bell '#{session_name}'\"" 2>/dev/null
+}
+
+# Make this terminal one that --bell rings. The pid is checked against its
+# terminal before every ring, so a stale entry (a picker killed by a dropped
+# connection) can never ring whoever got that pty next.
+# The entry's mtime doubles as "when the list was last drawn" (stamp).
+register() {
+    mkdir -p "$CLIENTS" "$RANG"
+    MYTTY=$(tty 2>/dev/null) || return
+    stamp
+    trap 'rm -f "$CLIENTS/$$"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 143' TERM
+}
+stamp() { [[ -n ${MYTTY:-} ]] && printf '%s\n' "$MYTTY" >"$CLIENTS/$$"; }
+
+# A bell since the list was drawn: ring() recreates its marker, which moves
+# the directory's mtime.
+bell_since_draw() { [[ -n ${MYTTY:-} && $RANG -nt $CLIENTS/$$ ]]; }
+
+# Called by the alert-bell hook. tmux has already rung the clients attached
+# to $1 itself; ring every other registered picker terminal, and say which
+# session it was to one attached elsewhere.
+ring() {
+    local session=$1 f pid tty ctty csess project title
+    local -A on=()
+    load_titles
+    [[ ${kinds[$session]:-} == agent ]] || return 0
+    # The marker outlives the bell, so a phone that connects later still
+    # sees what rang — even if no picker has ever run on this host.
+    mkdir -p "$RANG"
+    rm -f "$RANG/$session"
+    : >"$RANG/$session" 2>/dev/null
+    while IFS='|' read -r ctty csess; do
+        on[$ctty]=$csess
+    done < <(tmux -L "$SOCK" list-clients -F '#{client_tty}|#{session_name}' 2>/dev/null)
+    for f in "$CLIENTS"/*; do
+        [[ -f $f ]] || continue
+        pid=${f##*/}
+        tty=$(<"$f")
+        if [[ $(readlink "/proc/$pid/fd/0" 2>/dev/null) != "$tty" ]]; then
+            rm -f "$f"
+            continue
+        fi
+        [[ ${on[$tty]:-} == "$session" ]] && continue
+        printf '\a' >"$tty" 2>/dev/null
+        if [[ -n ${on[$tty]:-} ]]; then
+            if [[ -z ${title:-} ]]; then
+                title=${titles[$session]:-$session}
+                project=$(tmux -L "$SOCK" display-message -p -t "=$session:" '#{session_path}' 2>/dev/null)
+                project=${project##*/}
+            fi
+            tmux -L "$SOCK" display-message -c "$tty" -d 4000 \
+                "$title ($project) rang - Ctrl+b d to switch" 2>/dev/null
+        fi
+    done
+}
+
+ago() {
+    local s=$1
+    if ((s < 60)); then
+        echo "${s}s"
+    elif ((s < 3600)); then
+        echo "$((s / 60))m"
+    elif ((s < 86400)); then
+        echo "$((s / 3600))h"
+    else
+        echo "$((s / 86400))d"
+    fi
+}
+
+# Value of one "# key: value" header line in a launch file.
+header() {
+    local file=$1 key=$2 line
+    while IFS= read -r line; do
+        [[ $line == "# $key: "* ]] && { printf '%s' "${line#"# $key: "}"; return 0; }
+        [[ $line == "#"* ]] || return 1
+    done <"$file"
+    return 1
+}
+
+# A launch file or project file this version understands.
+known() { [[ $(sed -n '2p;1p' "$1" 2>/dev/null) == *"$FORMAT"* ]]; }
+
+# Every agent launch file as "<file>|<session>", in one awk pass (per-file
+# header calls made the start picker take 5 s with ~160 files).
+agent_files() {
+    awk -v fmt="$FORMAT" '
+        FNR == 1 { ok = 0; s = ""; c = "" }
+        FNR <= 2 && index($0, fmt) { ok = 1 }
+        /^# session: / { s = substr($0, 12) }
+        /^# category: / { c = substr($0, 13) }
+        !/^#/ { if (ok && c == "agent" && s != "") print FILENAME "|" s; nextfile }
+    ' "$@" 2>/dev/null
+}
+
+# One awk pass over every launch file — per-file header calls forked twice
+# per file and made each redraw take 1.5 s with ~160 files.
+load_titles() {
+    local session kind title
+    titles=() kinds=()
+    while IFS='|' read -r session kind title; do
+        titles[$session]=$title
+        kinds[$session]=$kind
+    done < <(awk -v fmt="$FORMAT" '
+        FNR == 1 { ok = 0; s = ""; c = ""; t = "" }
+        FNR <= 2 && index($0, fmt) { ok = 1 }
+        /^# session: / { s = substr($0, 12) }
+        /^# category: / { c = substr($0, 13) }
+        /^# title: / { t = substr($0, 10) }
+        !/^#/ { if (ok && s != "") print s "|" c "|" t; nextfile }
+    ' "$LAUNCH"/*/*.sh 2>/dev/null)
+}
+
+load_live() {
+    local name
+    live=()
+    while IFS= read -r name; do
+        live[$name]=1
+    done < <(tmux -L "$SOCK" list-sessions -F '#{session_name}' 2>/dev/null)
+}
+
+draw() {
+    local now id name path attached activity proc project last="" mark open
+    now=$(date +%s)
+    ids=() names=()
+    load_titles
+    printf '%sTuxFlow%s  %s%s%s\n\n' "$B" "$O" "$D" "$(date +%H:%M)" "$O"
+    local host title cols
+    cols=$(tput cols 2>/dev/null) || cols=80
+    while IFS='|' read -r id name path attached activity host title; do
+        [[ $name == tf-* && ${kinds[$name]:-} == agent ]] || continue
+        proc=${titles[$name]:-}
+        if [[ -z $proc ]]; then
+            proc=${name#tf-}
+            proc=${proc%-*}
+        fi
+        project=${path##*/}
+        if [[ $project != "$last" ]]; then
+            printf '%s%s%s\n' "$Y" "$project" "$O"
+            last=$project
+        fi
+        ids+=("$id")
+        names+=("$name")
+        # A bell stays marked until the session prints again (someone
+        # answered it, here or on the desktop) or it is attached from here.
+        if [[ -e $RANG/$name ]] && ((activity > $(stat -c %Y "$RANG/$name") + 2)); then
+            rm -f "$RANG/$name"
+        fi
+        if [[ -e $RANG/$name ]]; then
+            mark="${Y}◆ rang $(ago $((now - $(stat -c %Y "$RANG/$name"))))${O}"
+        elif ((now - activity < WORKING_SECS)); then
+            mark="${G}● working${O}"
+        else
+            mark="${D}○ $(ago $((now - activity)))${O}"
+        fi
+        open=""
+        ((attached > 0)) && open=" ${D}· open${O}"
+        printf ' %s%2d%s  %-18s %s%s\n' "$B" "${#ids[@]}" "$O" "$proc" "$mark" "$open"
+        # What the agent is on: Claude Code titles its terminal with a summary
+        # of the conversation behind a status glyph (✳ idle, a spinner while
+        # working), and tmux keeps it per pane. A pane nobody titled reports
+        # the hostname. One line, cut to the screen, so it never wraps.
+        title=${title##+([![:alnum:]])}
+        if [[ -n $title && $title != "$host"* ]]; then
+            printf '     %s%s%s\n' "$D" "${title:0:cols-6}" "$O"
+        fi
+    done < <(tmux -L "$SOCK" list-sessions -F "$FMT" 2>/dev/null | sort -t'|' -k3,3 -k2,2)
+    if ((${#ids[@]} == 0)); then
+        printf '%sNo agents running.%s\n' "$D" "$O"
+    fi
+    local m live_names=" ${names[*]} "
+    for m in "$RANG"/*; do
+        [[ -e $m && $live_names != *" ${m##*/} "* ]] && rm -f "$m"
+    done
+    stamp
+}
+
+# One choice: a single keypress when it fits in one digit, else a line.
+choose() {
+    local count=$1 key
+    if ((count <= 9)); then
+        read -rsn1 key
+    else
+        read -r key
+    fi
+    printf '%s' "$key"
+}
+
+# Start or reattach one process from its launch file, then report how it
+# ended if it did: the script replays a finished run's output on exit, and
+# clearing the screen straight away would throw that away.
+run_launch() {
+    local file=$1 session rc
+    session=$(header "$file" session)
+    rm -f "$RANG/$session"
+    cls
+    prime
+    "${SHELL:-/bin/sh}" "$file"
+    rc=$?
+    if ! tmux -L "$SOCK" has-session -t "=$session" 2>/dev/null; then
+        printf '\n%s%s exited (code %s). Press a key.%s' "$D" "$(header "$file" title)" "$rc" "$O"
+        read -rsn1 _
+    fi
+}
+
+# Pick a process of one project; returns to the caller when done.
+pick_process() {
+    local dir=$1 project files=() f n key title session mark
+    project=$(header "$dir/project" project)
+    while IFS='|' read -r f _; do
+        files+=("$f")
+    done < <(agent_files "$dir"/*.sh)
+    while true; do
+        load_live
+        cls
+        printf '%s%s%s  %s%s%s\n\n' "$Y" "$project" "$O" "$D" "$(header "$dir/project" dir)" "$O"
+        n=0
+        for f in "${files[@]}"; do
+            n=$((n + 1))
+            title=$(header "$f" title)
+            session=$(header "$f" session)
+            if [[ -n ${live[$session]:-} ]]; then
+                mark="${G}● running${O}"
+            else
+                mark="${D}○ stopped${O}"
+            fi
+            printf ' %s%2d%s  %-18s %s\n' "$B" "$n" "$O" "$title" "$mark"
+        done
+        ((n == 0)) && printf '%sNo agents in this project.%s\n' "$D" "$O"
+        printf '\n%snumber%s start or attach  %sb%s back\n' "$B" "$O" "$B" "$O"
+        printf '%sinside a session: Ctrl+b, then d = back to the list%s\n> ' "$D" "$O"
+        key=$(choose "$n")
+        case $key in
+            b | B | "") return ;;
+        esac
+        if [[ $key =~ ^[0-9]+$ ]] && ((key >= 1 && key <= n)); then
+            run_launch "${files[key - 1]}"
+            return
+        fi
+    done
+}
+
+# Pick a project: running ones first, then by name. Typing text filters.
+pick_project() {
+    local filter="" dirs=() names=() d name running f session lines key i n
+    local -A agents=() up=()
+    while true; do
+        load_live
+        agents=() up=()
+        while IFS='|' read -r f session; do
+            d=${f%/*}
+            agents[$d]=$((${agents[$d]:-0} + 1))
+            [[ -n ${live[$session]:-} ]] && up[$d]=$((${up[$d]:-0} + 1))
+        done < <(agent_files "$LAUNCH"/*/*.sh)
+        lines=()
+        for d in "${!agents[@]}"; do
+            [[ -f $d/project ]] && known "$d/project" || continue
+            name=$(header "$d/project" project)
+            [[ -z $filter || ${name,,} == *"${filter,,}"* ]] || continue
+            running=${up[$d]:-0}
+            # Sort key: running projects first, then alphabetical.
+            lines+=("$((running > 0 ? 0 : 1))|$name|$running|$d")
+        done
+        dirs=() names=()
+        cls
+        printf '%sStart an agent%s%s\n\n' "$B" "$O" "${filter:+  ${D}matching \"$filter\"${O}}"
+        n=0
+        while IFS='|' read -r _ name running d; do
+            [[ -n $d ]] || continue
+            n=$((n + 1))
+            dirs+=("$d")
+            names+=("$name")
+            if ((running > 0)); then
+                printf ' %s%2d%s  %s  %s%s running%s\n' "$B" "$n" "$O" "$name" "$G" "$running" "$O"
+            else
+                printf ' %s%2d%s  %s\n' "$B" "$n" "$O" "$name"
+            fi
+        done < <(printf '%s\n' "${lines[@]}" | sort -t'|' -k1,1n -k2,2f)
+        if ((n == 0)); then
+            if [[ -n $filter ]]; then
+                printf '%sNo project matches "%s".%s\n' "$D" "$filter" "$O"
+            else
+                printf '%sNo agents in any launch list yet. Open the project in TuxFlow on the desktop once.%s\n' "$D" "$O"
+            fi
+        fi
+        if ((n == 1)) && [[ -n $filter ]]; then
+            pick_process "${dirs[0]}"
+            return
+        fi
+        printf '\n%snumber%s pick  %stext%s filter  %sEnter%s back\n> ' "$B" "$O" "$B" "$O" "$B" "$O"
+        read -r key
+        if [[ -z $key ]]; then
+            [[ -n $filter ]] && { filter=""; continue; }
+            return
+        elif [[ $key =~ ^[0-9]+$ ]] && ((key >= 1 && key <= n)); then
+            pick_process "${dirs[key - 1]}"
+            return
+        else
+            filter=$key
+        fi
+    done
+}
+
+if [[ ${1:-} == --list ]]; then
+    draw
+    exit 0
+fi
+
+if [[ ${1:-} == --bell ]]; then
+    ring "${2:?session}"
+    exit 0
+fi
+
+if [[ -n ${TMUX:-} ]]; then
+    echo "tuxflow-agents: already inside tmux — detach first, then run it again." >&2
+    exit 1
+fi
+
+register
+msg=""
+while true; do
+    prime
+    cls
+    draw
+    [[ -n $msg ]] && printf '\n%s%s%s\n' "$R" "$msg" "$O"
+    msg=""
+    printf '\n%snumber%s attach  %sn%s new  %sr%s refresh  %sq%s quit\n' \
+        "$B" "$O" "$B" "$O" "$B" "$O" "$B" "$O"
+    printf '%sinside a session: Ctrl+b, then d = back here%s\n> ' "$D" "$O"
+    key=""
+    wait_until=$((SECONDS + REFRESH_SECS))
+    if ((${#ids[@]} <= 9)); then
+        # One keypress, no Enter. Waits in 1 s slices so a bell in any
+        # session redraws the list at once, otherwise every REFRESH_SECS.
+        # (A trapped signal can't cut a read short: bash resumes it.)
+        until ((SECONDS >= wait_until)) || bell_since_draw; do
+            read -rsn1 -t 1 key && break
+        done
+    else
+        # Two-digit numbers need Enter; no timeout, or a redraw would
+        # throw away a half-typed choice.
+        read -r key
+    fi
+    case $key in
+        q | Q) cls; exit 0 ;;
+        n | N) pick_project; continue ;;
+        "" | r | R) continue ;;
+    esac
+    if [[ $key =~ ^[0-9]+$ ]] && ((key >= 1 && key <= ${#ids[@]})); then
+        # Target the session id, not the name: names are reused across runs.
+        rm -f "$RANG/${names[key - 1]}"
+        prime
+        tmux -L "$SOCK" attach -t "${ids[key - 1]}" 2>/dev/null ||
+            msg="That session just ended."
+    else
+        msg="No session $key."
+    fi
+done

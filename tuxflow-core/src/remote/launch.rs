@@ -1,7 +1,8 @@
 //! Launch lists: each remote project's processes, written onto the host so
 //! a client running THERE can start one exactly as TuxFlow would.
 //!
-//! The client is the `tf` picker a phone lands in over ssh. It can attach to
+//! The client is the `tuxflow-agents` picker ([`PICKER`]) a phone lands in
+//! over ssh, which TuxFlow installs on the host beside the lists. It can attach to
 //! any live `tf-*` session on its own, but starting a stopped process needs
 //! what only TuxFlow knows: the session name (a hash of the project key and
 //! process name), the environment (MCP socket, agent hooks), the tmux
@@ -23,10 +24,10 @@
 //!
 //! Files are ordered as the sidebar orders them. The whole directory is
 //! rebuilt aside and swapped in, so a reader never sees half a list. The
-//! header lines are the format — `tf` parses them; bump [`FORMAT`] if they
-//! change.
+//! header lines are the format — the picker parses them; bump [`FORMAT`]
+//! (and the picker's copy of it) if they change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -43,6 +44,27 @@ pub const FORMAT: &str = "tuxflow-launch 1";
 /// contains it as a whole line is skipped rather than allowed to cut its
 /// file short and run the remainder as shell.
 const EOF_MARK: &str = "TUXFLOW_LAUNCH_EOF";
+
+/// The phone picker: lists the agents running on the host, attaches with a
+/// keypress, starts a stopped one from these lists. Shell, so it runs on
+/// any host with tmux and bash; embedded so the installed copy always
+/// matches the [`FORMAT`] this build writes.
+pub const PICKER: &str = include_str!("agents.sh");
+
+/// The picker's name in the host's `~/.local/bin`.
+pub const PICKER_NAME: &str = "tuxflow-agents";
+
+/// Heredoc terminator for the picker install (its text never holds it —
+/// pinned by a test).
+const PICKER_EOF: &str = "TUXFLOW_AGENTS_EOF";
+
+/// Queue key of the picker install: no project key is empty, and the
+/// worker runs keys in order, so the picker lands before the lists.
+const PICKER_JOB: &str = "";
+
+/// Hosts the picker was installed on by this app run.
+static PICKER_INSTALLED: LazyLock<Mutex<BTreeSet<String>>> =
+    LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
 /// How long one publish may take before it is abandoned (the next change
 /// republishes anyway).
@@ -123,6 +145,39 @@ pub fn publish_script(
     out
 }
 
+/// The shell script that installs [`PICKER`] as `~/.local/bin/`[`PICKER_NAME`].
+///
+/// Written aside and renamed over the old copy, never rewritten in place:
+/// bash reads a script as it runs it, so a picker open on a phone would
+/// otherwise continue mid-way through the NEW text. Left alone when
+/// unchanged.
+pub fn install_picker_script() -> String {
+    format!(
+        r#"set -e
+mkdir -p "$HOME"/.local/bin
+f="$HOME"/.local/bin/{PICKER_NAME}
+t="$f.tmp.$$"
+cat > "$t" <<'{PICKER_EOF}'
+{PICKER}{PICKER_EOF}
+chmod 755 "$t"
+if cmp -s "$t" "$f"; then rm -f "$t"; else mv -f "$t" "$f"; fi
+"#
+    )
+}
+
+/// Install the picker on `host` once per app run, ahead of any list
+/// queued after this call. A failed install is retried with the next
+/// publish to that host.
+pub fn ensure_picker(host: &str) {
+    let fresh = PICKER_INSTALLED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(host.to_string());
+    if fresh {
+        submit(host, PICKER_JOB, install_picker_script());
+    }
+}
+
 /// The shell script that removes a project's list (the project was removed
 /// from TuxFlow).
 pub fn unpublish_script(project_key: &str) -> String {
@@ -175,7 +230,15 @@ fn worker(rx: Receiver<Job>) {
         }
         for ((host, key), script) in latest {
             if let Err(err) = run(&host, &script) {
-                eprintln!("tuxflow: launch list for {key} not written: {err}");
+                if key == PICKER_JOB {
+                    eprintln!("tuxflow: {PICKER_NAME} not installed on {host}: {err}");
+                    PICKER_INSTALLED
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&host);
+                } else {
+                    eprintln!("tuxflow: launch list for {key} not written: {err}");
+                }
             }
         }
     }
@@ -312,6 +375,57 @@ mod tests {
         assert!(!home.path().join("pwned").exists());
         assert!(!dir.join("00-tf-evil-00000001.sh").exists());
         assert!(dir.join("01-tf-ok-00000002.sh").exists());
+    }
+
+    #[test]
+    fn the_picker_installs_executable_and_byte_for_byte() {
+        assert!(
+            !PICKER.lines().any(|l| l == PICKER_EOF),
+            "the picker must not hold its own heredoc terminator"
+        );
+        assert!(
+            PICKER.contains(&format!("FORMAT=\"# {FORMAT}\"")),
+            "the picker must read the format this build writes"
+        );
+        let home = tempfile::tempdir().unwrap();
+        run_local(home.path(), &install_picker_script());
+        let path = home.path().join(".local/bin").join(PICKER_NAME);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), PICKER);
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+
+        // A reinstall replaces the FILE, never its contents in place: a
+        // picker running from the old inode must keep reading old text.
+        use std::os::unix::fs::MetadataExt;
+        std::fs::write(
+            &path,
+            "#!/bin/sh
+# an older picker
+",
+        )
+        .unwrap();
+        let old_inode = std::fs::metadata(&path).unwrap().ino();
+        run_local(home.path(), &install_picker_script());
+        assert_ne!(std::fs::metadata(&path).unwrap().ino(), old_inode);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), PICKER);
+        let leftovers = std::fs::read_dir(home.path().join(".local/bin"))
+            .unwrap()
+            .count();
+        assert_eq!(leftovers, 1, "no staging file left behind");
+    }
+
+    #[test]
+    fn the_picker_is_valid_bash() {
+        let out = std::process::Command::new("bash")
+            .args(["-n", "-c", PICKER])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]

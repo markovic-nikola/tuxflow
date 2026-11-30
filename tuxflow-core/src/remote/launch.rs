@@ -22,6 +22,12 @@
 //! 01-<session>.sh      #   / # category: … / # session: …, then the script
 //! ```
 //!
+//! An agent that can resume an earlier conversation has up to two twins
+//! beside its `.sh`, same headers and session name, only the agent's
+//! command differing: `NN-<session>.resume` (continue the last one) and
+//! `NN-<session>.pick` (the agent's own chooser). A reader globbing `*.sh`
+//! never sees them, so they needed no [`FORMAT`] bump.
+//!
 //! Files are ordered as the sidebar orders them. The whole directory is
 //! rebuilt aside and swapped in, so a reader never sees half a list. The
 //! header lines are the format — the picker parses them; bump [`FORMAT`]
@@ -84,7 +90,19 @@ pub struct LaunchEntry {
     /// [`super::remote_launch_script`]'s output — run it with the host
     /// user's shell, in a terminal.
     pub script: String,
+    /// The same script running the agent's "continue the last conversation"
+    /// command (`util::agents::resume_command`), where it has one.
+    pub resume: Option<String>,
+    /// Likewise for the agent's own conversation chooser.
+    pub pick: Option<String>,
 }
+
+/// Extension of the launch file a client starts a fresh run from.
+pub const EXT_FRESH: &str = "sh";
+/// Extension of the twin that continues the agent's last conversation.
+pub const EXT_RESUME: &str = "resume";
+/// Extension of the twin that opens the agent's conversation chooser.
+pub const EXT_PICK: &str = "pick";
 
 /// The project's directory under [`LAUNCH_ROOT`]: a hash of its key, since
 /// two projects may share a basename.
@@ -126,20 +144,28 @@ pub fn publish_script(
         ),
     );
     for (i, entry) in entries.iter().enumerate() {
-        let body = format!(
-            "#!/bin/sh\n# {FORMAT}\n# process: {}\n# title: {}\n# category: {}\n# session: {}\n{}",
+        let header = format!(
+            "#!/bin/sh\n# {FORMAT}\n# process: {}\n# title: {}\n# category: {}\n# session: {}\n",
             one_line(&entry.name),
             one_line(&entry.title),
             one_line(&entry.category),
             one_line(&entry.session),
-            entry.script
         );
-        if body.lines().any(|l| l == EOF_MARK) {
-            continue;
+        let variants = [
+            (EXT_FRESH, Some(&entry.script)),
+            (EXT_RESUME, entry.resume.as_ref()),
+            (EXT_PICK, entry.pick.as_ref()),
+        ];
+        for (ext, script) in variants {
+            let Some(script) = script else { continue };
+            let body = format!("{header}{script}");
+            if body.lines().any(|l| l == EOF_MARK) {
+                continue;
+            }
+            // Session names are tmux-safe slugs (`remote_session_name`),
+            // so they are safe as file names too.
+            file(&format!("{i:02}-{}.{ext}", entry.session), &body);
         }
-        // Session names are tmux-safe slugs (`remote_session_name`), so
-        // they are safe as file names too.
-        file(&format!("{i:02}-{}.sh", entry.session), &body);
     }
     out.push_str("rm -rf \"$d\"\nmv \"$t\" \"$d\"\n");
     out
@@ -270,6 +296,8 @@ mod tests {
             category: "agent".into(),
             session: session.into(),
             script: script.into(),
+            resume: None,
+            pick: None,
         }
     }
 
@@ -353,6 +381,39 @@ mod tests {
                 .any(|e| { e.unwrap().file_name().to_string_lossy().contains(".tmp.") }),
             "no staging directory left behind"
         );
+    }
+
+    #[test]
+    fn a_resumable_agent_gets_twins_a_sh_glob_never_sees() {
+        let home = tempfile::tempdir().unwrap();
+        let key = "ssh://box/srv/app";
+        let entries = [
+            LaunchEntry {
+                resume: Some("claude --continue".into()),
+                pick: Some("claude --resume".into()),
+                ..entry("claude", "tf-claude-1234abcd", "claude")
+            },
+            LaunchEntry {
+                resume: Some("opencode --continue".into()),
+                ..entry("opencode", "tf-opencode-00000002", "opencode")
+            },
+        ];
+        run_local(
+            home.path(),
+            &publish_script(key, "app", "/srv/app", &entries),
+        );
+        let dir = home.path().join(LAUNCH_ROOT).join(project_dir_name(key));
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        let fresh = read("00-tf-claude-1234abcd.sh").unwrap();
+        let resume = read("00-tf-claude-1234abcd.resume").unwrap();
+        let pick = read("00-tf-claude-1234abcd.pick").unwrap();
+        assert!(resume.ends_with("\nclaude --continue\n"));
+        assert!(pick.ends_with("\nclaude --resume\n"));
+        let headers = |s: &str| s.lines().take(6).map(String::from).collect::<Vec<_>>();
+        assert_eq!(headers(&fresh), headers(&resume), "same session, same row");
+        assert_eq!(headers(&fresh), headers(&pick));
+        assert!(read("01-tf-opencode-00000002.resume").is_some());
+        assert!(read("01-tf-opencode-00000002.pick").is_none());
     }
 
     #[test]

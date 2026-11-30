@@ -8,7 +8,9 @@
 # Over ssh from a phone: one keypress attaches to an agent's session,
 # detaching (Ctrl+b d) brings the list back, q quits. The list redraws
 # every 15 s so the working/idle marks stay current, and at once when an
-# agent rings. n starts a stopped agent: pick the project, then the agent.
+# agent rings. n starts a stopped agent: pick the project, then the agent,
+# then — for an agent that can — a new conversation, the last one continued,
+# or one picked from the agent's own list of earlier conversations.
 #
 #   tuxflow-agents          interactive picker
 #   tuxflow-agents --list   print the running agents once and exit
@@ -36,7 +38,10 @@
 # session name, environment and exit handling as pressing ▶ on the desktop,
 # which then adopts the session and shows it running. Nothing about session
 # names or the tmux setup is worked out here — only the file headers are
-# read, and FORMAT below must match core's `launch::FORMAT`.
+# read, and FORMAT below must match core's `launch::FORMAT`. Resuming is
+# the same: beside an agent's <file>.sh the desktop writes <file>.resume
+# and <file>.pick where the agent has such a command, and which agents do
+# is its table, not this script's.
 #
 # Testing: point it at a scratch server, never the live one —
 #   TUXFLOW_TMUX_SOCKET=scratch TUXFLOW_LAUNCH_DIR=/tmp/lists tuxflow-agents --list
@@ -305,9 +310,37 @@ run_launch() {
     fi
 }
 
+# Which launch file starts the stopped agent of "$1": its own for a new
+# conversation, or a twin the desktop wrote beside it (continue the last
+# conversation / the agent's own chooser). Asks only when a twin exists.
+# Sets `chosen`; fails when the user backs out.
+pick_conversation() {
+    local file=$1 title=$2 base key resume pick
+    base=${file%.sh}
+    chosen=$file
+    [[ -f $base.resume ]] && resume=$base.resume
+    [[ -f $base.pick ]] && pick=$base.pick
+    [[ -n ${resume:-}${pick:-} ]] || return 0
+    while true; do
+        cls
+        printf '%s%s%s\n\n' "$B" "$title" "$O"
+        printf ' %sEnter%s  new conversation\n' "$B" "$O"
+        [[ -n ${resume:-} ]] && printf ' %s    c%s  continue the last one\n' "$B" "$O"
+        [[ -n ${pick:-} ]] && printf ' %s    p%s  pick an earlier one\n' "$B" "$O"
+        printf ' %s    b%s  back\n> ' "$B" "$O"
+        read -rsn1 key || return 1
+        case $key in
+            "") return 0 ;;
+            b | B) return 1 ;;
+            c | C) [[ -n ${resume:-} ]] && { chosen=$resume; return 0; } ;;
+            p | P) [[ -n ${pick:-} ]] && { chosen=$pick; return 0; } ;;
+        esac
+    done
+}
+
 # Pick a process of one project; returns to the caller when done.
 pick_process() {
-    local dir=$1 project files=() f n key title session mark
+    local dir=$1 project files=() f n key title session mark chosen
     project=$(header "$dir/project" project)
     while IFS='|' read -r f _; do
         files+=("$f")
@@ -336,7 +369,14 @@ pick_process() {
             b | B | "") return ;;
         esac
         if [[ $key =~ ^[0-9]+$ ]] && ((key >= 1 && key <= n)); then
-            run_launch "${files[key - 1]}"
+            f=${files[key - 1]}
+            # A running agent is attached to as it is; only a start has a
+            # conversation to choose.
+            chosen=$f
+            if [[ -z ${live[$(header "$f" session)]:-} ]]; then
+                pick_conversation "$f" "$(header "$f" title)" || continue
+            fi
+            run_launch "$chosen"
             return
         fi
     done

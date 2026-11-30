@@ -24,6 +24,8 @@ fn entry(name: &str, category: &str, session: &str) -> LaunchEntry {
         category: category.into(),
         session: session.into(),
         script: "exit 0".into(),
+        resume: None,
+        pick: None,
     }
 }
 
@@ -44,6 +46,13 @@ impl World {
         let entries = [
             entry("claude", "agent", "tf-claude-00000001"),
             entry("dev", "command", "tf-dev-00000002"),
+            // Stopped, and resumable one way only: each script leaves its
+            // name behind instead of starting a session.
+            LaunchEntry {
+                script: "echo fresh >> \"$HOME/started\"".into(),
+                resume: Some("echo resume >> \"$HOME/started\"".into()),
+                ..entry("opencode", "agent", "tf-opencode-00000003")
+            },
         ];
         let status = Command::new("sh")
             .arg("-c")
@@ -101,6 +110,32 @@ impl World {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// The interactive picker with `keys` typed at it, until it quits.
+    /// Returns what the launch scripts it ran left behind.
+    fn typing(&self, keys: &str) -> String {
+        use std::io::Write;
+        let mut child = Command::new("bash")
+            .arg(&self.picker)
+            .env("HOME", self.home.path())
+            .env("TMUX_TMPDIR", self.home.path())
+            .env_remove("TMUX")
+            .env("SHELL", "/bin/sh")
+            .env("TUXFLOW_TMUX_SOCKET", SOCKET)
+            .env("TUXFLOW_LAUNCH_DIR", self.home.path().join(LAUNCH_ROOT))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(keys.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success(), "picker did not quit");
+        std::fs::read_to_string(self.home.path().join("started")).unwrap_or_default()
+    }
+
     fn rang(&self, session: &str) -> bool {
         Path::new(&self.home.path().join(".local/state/tuxflow/agents/rang"))
             .join(session)
@@ -143,4 +178,44 @@ fn only_an_agents_bell_is_marked() {
     assert!(world.rang("tf-claude-00000001"));
     let list = world.picker(&["--list"]);
     assert!(list.contains("rang"), "the list marks it:\n{list}");
+}
+
+/// n, project 1, agent 2 (the stopped one), then the conversation prompt;
+/// any key dismisses "exited", q quits.
+#[test]
+fn a_stopped_agent_starts_fresh_or_continues_its_last_conversation() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    assert_eq!(world.typing("n1\n2cxq"), "resume\n");
+    assert_eq!(world.typing("n1\n2\nxq"), "resume\nfresh\n");
+    // No chooser twin: p is not an answer, and b backs out to the agents.
+    assert_eq!(world.typing("n1\n2pbbq"), "resume\nfresh\n");
+}
+
+/// A running agent is attached to, never asked which conversation: the
+/// prompt is skipped and its (attaching) launch script runs straight away.
+#[test]
+fn a_running_agent_is_not_asked_which_conversation() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    let ok = world
+        .tmux()
+        .args([
+            "new-session",
+            "-d",
+            "-s",
+            "tf-opencode-00000003",
+            "sleep 60",
+        ])
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    assert_eq!(world.typing("n1\n2q"), "fresh\n");
 }

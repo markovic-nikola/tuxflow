@@ -98,24 +98,50 @@ pub fn unique_agent_name(taken: &[String], slug: &str) -> String {
         .unwrap_or_else(|| slug.to_string())
 }
 
-/// Build a "resume previous session" command for the given agent invocation.
-/// Returns `None` when the agent kind has no CLI affordance for resuming
-/// (Gemini uses an in-app `/restore` slash command) or the command is unknown.
+/// Which earlier conversation a resumed agent opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resume {
+    /// The most recent one in the project directory, no questions asked.
+    Last,
+    /// The agent's own chooser over its recorded conversations.
+    Pick,
+}
+
+/// The agent invocation that resumes an earlier conversation instead of
+/// starting a new one. `None` when the agent has no CLI affordance for it
+/// (Gemini restores from inside the app, OpenCode has no chooser flag) or
+/// the command is not a known agent.
 ///
-/// Preserves the user's executable path/alias but drops any extra argv tokens.
-/// For Codex this is required because `resume` is a subcommand with its own
-/// option set; for Claude/OpenCode top-level flags would still apply, but we
-/// drop them for consistency and predictability.
+/// The user's executable and arguments are kept for Claude and OpenCode,
+/// where resuming is a top-level flag: an agent configured with a model or
+/// permission flag must come back with it. Codex's `resume` is a subcommand
+/// with its own option set, so its arguments are dropped.
+///
+/// The one table behind the desktop's "Resume Session" and the phone
+/// picker's continue/pick (`remote::launch` publishes these per agent).
+pub fn resume_command(command: &str, how: Resume) -> Option<String> {
+    let command = command.trim();
+    let token = command.split_whitespace().next()?;
+    let args = command[token.len()..].trim_start();
+    let flag = match (AgentKind::from_command(command), how) {
+        (AgentKind::Claude | AgentKind::OpenCode, Resume::Last) => "--continue",
+        (AgentKind::Claude, Resume::Pick) => "--resume",
+        (AgentKind::Codex, Resume::Last) => return Some(format!("{token} resume --last")),
+        (AgentKind::Codex, Resume::Pick) => return Some(format!("{token} resume")),
+        (AgentKind::OpenCode, Resume::Pick) | (AgentKind::Gemini | AgentKind::Unknown, _) => {
+            return None;
+        }
+    };
+    Some(if args.is_empty() {
+        format!("{token} {flag}")
+    } else {
+        format!("{token} {flag} {args}")
+    })
+}
+
+/// [`resume_command`] for the most recent conversation.
 pub fn resume_command_for(command: &str) -> Option<String> {
-    let token = command.split_whitespace().next().unwrap_or("");
-    if token.is_empty() {
-        return None;
-    }
-    match AgentKind::from_command(command) {
-        AgentKind::Claude | AgentKind::OpenCode => Some(format!("{token} --continue")),
-        AgentKind::Codex => Some(format!("{token} resume --last")),
-        AgentKind::Gemini | AgentKind::Unknown => None,
-    }
+    resume_command(command, Resume::Last)
 }
 
 #[cfg(test)]
@@ -141,6 +167,36 @@ mod tests {
             };
             assert_eq!(kind, expected, "preset {}", preset.label);
         }
+    }
+
+    #[test]
+    fn resuming_keeps_the_executable_and_where_it_can_the_arguments() {
+        let last = |c| resume_command(c, Resume::Last);
+        let pick = |c| resume_command(c, Resume::Pick);
+        assert_eq!(last("claude").as_deref(), Some("claude --continue"));
+        assert_eq!(pick("claude").as_deref(), Some("claude --resume"));
+        assert_eq!(
+            last("/opt/bin/cc --model opus  --verbose").as_deref(),
+            Some("/opt/bin/cc --continue --model opus  --verbose"),
+            "a configured flag must survive the resume"
+        );
+        assert_eq!(
+            pick("cc --model opus").as_deref(),
+            Some("cc --resume --model opus")
+        );
+        // `resume` is a subcommand with its own options.
+        assert_eq!(last("codex -m o3").as_deref(), Some("codex resume --last"));
+        assert_eq!(pick("codex -m o3").as_deref(), Some("codex resume"));
+        assert_eq!(
+            last("opencode --port 1").as_deref(),
+            Some("opencode --continue --port 1")
+        );
+        assert_eq!(pick("opencode"), None, "no chooser flag");
+        for none in ["gemini", "aider", "npm run dev", ""] {
+            assert_eq!(last(none), None, "{none:?}");
+            assert_eq!(pick(none), None, "{none:?}");
+        }
+        assert_eq!(resume_command_for("claude"), last("claude"));
     }
 
     /// Adding a second Claude to a project must not collide with the first —

@@ -11,6 +11,7 @@ use tuxflow_core::config::schema::{ProcessCategory, ProcessConfig};
 use tuxflow_core::detect::detector;
 use tuxflow_core::remote::{self, ProjectLocation};
 use tuxflow_core::util::agent_stall::{self, Stall};
+use tuxflow_core::util::agents;
 
 // The GTK app's policy constants, verbatim (process/auto_restart.rs).
 pub const MAX_RESTART_ATTEMPTS: u32 = 5;
@@ -539,6 +540,24 @@ pub fn launch_entry(
     let (remote_dir, command) = remote_dir_and_command(location, config, &config.command);
     let session = remote::remote_session_name(&location.key(), &config.name);
     let script = remote::remote_launch_script(&remote_dir, &env, &command, None, &session, false);
+    // The same launch around the agent's resume commands, for the picker's
+    // "continue" and "pick a conversation" (the desktop's Resume Session
+    // spawns the first of them through `command_override`).
+    let resumed = |how| {
+        if config.category != ProcessCategory::Agent {
+            return None;
+        }
+        let command = agents::resume_command(&config.command, how)?;
+        Some(remote::remote_launch_script(
+            &remote_dir,
+            &env,
+            &command,
+            None,
+            &session,
+            false,
+        ))
+    };
+    let (resume, pick) = (resumed(agents::Resume::Last), resumed(agents::Resume::Pick));
     Some(remote::launch::LaunchEntry {
         name: config.name.clone(),
         title: configured_label(config).to_string(),
@@ -550,6 +569,8 @@ pub fn launch_entry(
         .to_string(),
         session,
         script,
+        resume,
+        pick,
     })
 }
 
@@ -819,6 +840,17 @@ mod tests {
             assert!(spawned.contains(word), "spawn lacks {word}");
         }
         assert_eq!(launch.category, "agent");
+        // The twins differ from the fresh launch by the agent's command
+        // alone: same session, same environment.
+        for (twin, flag) in [(&launch.resume, "--continue"), (&launch.pick, "--resume")] {
+            let twin = twin.as_ref().expect("claude resumes both ways");
+            assert_ne!(twin, &launch.script);
+            assert_eq!(
+                twin.replace(&format!(" {flag}"), ""),
+                launch.script,
+                "{flag} twin"
+            );
+        }
         assert!(
             !launch.script.contains("pf="),
             "no pidfile in a host-side launch"

@@ -4,6 +4,23 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# Refuse to release from a dirty tree. The cargo fmt step below commits
+# whatever it finds as "cargo fmt", so any unrelated work left uncommitted
+# gets swallowed under that message — and tagged and pushed seconds later,
+# where fixing the message costs a force-push. Covers staged, unstaged and
+# untracked in one check.
+if [ -n "$(git status --porcelain)" ]; then
+    echo "Error: uncommitted changes. Commit or stash them before releasing."
+    git status --short
+    exit 1
+fi
+
+# Start from what is on the remote. The release workflow commits the
+# PKGBUILD bump to main after every release, so local main is normally one
+# commit behind by the next one — and a release cut without it is rejected
+# at the push, after the commit and the tag already exist locally.
+git pull --rebase
+
 # Read current version from Cargo.toml and bump patch, unless an explicit
 # version is given (`scripts/release.sh 0.2.0` for a minor/major bump).
 CURRENT=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
@@ -20,17 +37,6 @@ fi
 echo "Current version: $CURRENT"
 echo "New version:     $NEW_VERSION"
 echo ""
-
-# Refuse to release from a dirty tree. The cargo fmt step below commits
-# whatever it finds as "cargo fmt", so any unrelated work left uncommitted
-# gets swallowed under that message — and tagged and pushed seconds later,
-# where fixing the message costs a force-push. Covers staged, unstaged and
-# untracked in one check.
-if [ -n "$(git status --porcelain)" ]; then
-    echo "Error: uncommitted changes. Commit or stash them before releasing."
-    git status --short
-    exit 1
-fi
 
 # Run checks before releasing
 echo "Running checks..."
@@ -73,7 +79,11 @@ git commit -m "release v$NEW_VERSION"
 git tag "v$NEW_VERSION"
 echo ""
 
-git push && git push --tags
+# One command, all or nothing: in `git push && git push --tags` a rejected
+# first push is exempt from `set -e` (it is not the list's last command),
+# so the script went on to print "Done!" with nothing published. --atomic
+# also keeps a tag from landing without the commit it names.
+git push --atomic origin "$(git branch --show-current)" "v$NEW_VERSION"
 echo ""
 echo "Done! Release workflow will build and publish artifacts,"
 echo "then commit the PKGBUILD bump to main — git pull once it has run."

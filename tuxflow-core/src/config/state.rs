@@ -34,6 +34,11 @@ pub struct LocalState {
     #[serde(rename = "expanded", skip_serializing)]
     legacy_expanded: BTreeMap<String, bool>,
     pub window: WindowSettings,
+    /// The desktop's light/dark preference as last heard from the settings
+    /// portal. A launch paints with this and lets the portal correct it
+    /// when it answers: the first caller after a boot waits for the portal
+    /// to START, which took 11 s on Cinnamon (the xapp backend alone 8.5).
+    pub system_light: Option<bool>,
     /// The file every mutation writes back to; `None` (what `default()`
     /// gives) writes nowhere — the same safety rule as `SavedProjects`.
     #[serde(skip)]
@@ -104,6 +109,7 @@ impl LocalState {
             last_used: saved.legacy_last_used.clone(),
             legacy_expanded: BTreeMap::new(),
             window: settings.legacy_window.clone().unwrap_or_default(),
+            system_light: None,
             path: None,
         }
     }
@@ -122,6 +128,13 @@ impl LocalState {
     pub fn set_last_used(&mut self, key: &str, timestamp: u64) {
         self.last_used.insert(key.to_string(), timestamp);
         self.save();
+    }
+
+    pub fn set_system_light(&mut self, light: bool) {
+        if self.system_light != Some(light) {
+            self.system_light = Some(light);
+            self.save();
+        }
     }
 
     /// 0 = never used.

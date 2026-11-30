@@ -1335,7 +1335,12 @@ impl App {
         remote::mic::set_enabled(settings.tools.remote_microphone);
         // The scheme goes in BEFORE the accents: the same accent name is a
         // different hex per scheme, and set_accents reads the palette.
-        let system_light = scheme::system_prefers_light();
+        // The desktop's preference as last heard: asking the portal here
+        // would hold the window back for as long as the portal takes to
+        // start (see scheme.rs). `scheme::watch` below brings the real
+        // answer as an event.
+        let mut state = LocalState::load();
+        let system_light = state.system_light;
         theme::set_scheme(effective_light(&settings.appearance.theme, system_light));
         theme::set_accents(
             &settings.appearance.local_accent_color,
@@ -1343,7 +1348,6 @@ impl App {
         );
         theme::set_attention(&settings.appearance.attention_color);
         let mut saved = SavedProjects::load();
-        let mut state = LocalState::load();
         // Insurance: keep a .bak of the last known-good (non-empty)
         // workspace before this process ever saves. One wipe was enough.
         if !saved.directories.is_empty()
@@ -5644,8 +5648,11 @@ impl App {
                 Task::none()
             }
             Event::SystemScheme(light) => {
-                self.system_light = Some(light);
-                self.apply_scheme();
+                self.state.set_system_light(light);
+                if self.system_light != Some(light) {
+                    self.system_light = Some(light);
+                    self.apply_scheme();
+                }
                 Task::none()
             }
             Event::TerminalPressed => {

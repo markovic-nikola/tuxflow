@@ -331,14 +331,17 @@ pick_conversation() {
         read -rsn1 key || return 1
         case $key in
             "") return 0 ;;
-            b | B) return 1 ;;
+            b | B | d | D) return 1 ;;
             c | C) [[ -n ${resume:-} ]] && { chosen=$resume; return 0; } ;;
             p | P) [[ -n ${pick:-} ]] && { chosen=$pick; return 0; } ;;
         esac
     done
 }
 
-# Pick a process of one project; returns to the caller when done.
+# Pick a process of one project. Fails when the user backs out, so the
+# caller can show its list again; succeeds once something was started.
+# Back is b on every screen, and d as well: it is what leaves a session
+# (Ctrl+b d), so it is the key a thumb goes to.
 pick_process() {
     local dir=$1 project files=() f n key title session mark chosen
     project=$(header "$dir/project" project)
@@ -366,7 +369,7 @@ pick_process() {
         printf '%sinside a session: Ctrl+b, then d = back to the list%s\n> ' "$D" "$O"
         key=$(choose "$n")
         case $key in
-            b | B | "") return ;;
+            b | B | d | D | "") return 1 ;;
         esac
         if [[ $key =~ ^[0-9]+$ ]] && ((key >= 1 && key <= n)); then
             f=${files[key - 1]}
@@ -377,7 +380,7 @@ pick_process() {
                 pick_conversation "$f" "$(header "$f" title)" || continue
             fi
             run_launch "$chosen"
-            return
+            return 0
         fi
     done
 }
@@ -426,17 +429,19 @@ pick_project() {
             fi
         fi
         if ((n == 1)) && [[ -n $filter ]]; then
-            pick_process "${dirs[0]}"
-            return
+            # Backing out of the only match drops the filter with it, or
+            # the list would walk straight back in.
+            pick_process "${dirs[0]}" && return
+            filter=""
+            continue
         fi
-        printf '\n%snumber%s pick  %stext%s filter  %sEnter%s back\n> ' "$B" "$O" "$B" "$O" "$B" "$O"
+        printf '\n%snumber%s pick  %stext%s filter  %sb%s back\n> ' "$B" "$O" "$B" "$O" "$B" "$O"
         read -r key
-        if [[ -z $key ]]; then
+        if [[ -z $key || $key == [bBdD] ]]; then
             [[ -n $filter ]] && { filter=""; continue; }
             return
         elif [[ $key =~ ^[0-9]+$ ]] && ((key >= 1 && key <= n)); then
-            pick_process "${dirs[key - 1]}"
-            return
+            pick_process "${dirs[key - 1]}" && return
         else
             filter=$key
         fi

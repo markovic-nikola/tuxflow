@@ -191,8 +191,11 @@ fn a_stopped_agent_starts_fresh_or_continues_its_last_conversation() {
     let world = World::new();
     assert_eq!(world.typing("n1\n2cxq"), "resume\n");
     assert_eq!(world.typing("n1\n2\nxq"), "resume\nfresh\n");
-    // No chooser twin: p is not an answer, and b backs out to the agents.
-    assert_eq!(world.typing("n1\n2pbbq"), "resume\nfresh\n");
+    // No chooser twin: p is not an answer. Back is one screen at a time —
+    // conversation, agents, projects — and d is back as much as b is: the
+    // project list is still up after the first two, so its number works.
+    assert_eq!(world.typing("n1\n2pbd1\n2cxq"), "resume\nfresh\nresume\n");
+    assert_eq!(world.typing("n1\ndd\nq"), "resume\nfresh\nresume\n");
 }
 
 /// A running agent is attached to, never asked which conversation: the

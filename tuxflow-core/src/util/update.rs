@@ -89,6 +89,19 @@ pub fn check_for_update(current: &str) -> Option<UpdateInfo> {
     info.filter(|i| is_newer(&i.latest_version, current))
 }
 
+/// The project's releases page; every asset the updater may install lives
+/// under its `download/` path.
+const RELEASES_URL: &str = "https://github.com/markovic-nikola/tuxflow/releases";
+
+/// Whether `url` is one of this project's own release assets. The .deb it
+/// names is installed as root, so nothing else is ever fetched — whatever
+/// the API reply or the on-disk cache says.
+fn is_release_asset(url: &str) -> bool {
+    url.strip_prefix(RELEASES_URL)
+        .and_then(|rest| rest.strip_prefix("/download/"))
+        .is_some_and(|asset| !asset.is_empty() && !asset.contains(".."))
+}
+
 fn fetch_latest(current: &str) -> Option<UpdateInfo> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(5)))
@@ -108,7 +121,7 @@ fn fetch_latest(current: &str) -> Option<UpdateInfo> {
     let url = body
         .get("html_url")
         .and_then(|v: &serde_json::Value| v.as_str())
-        .unwrap_or("https://github.com/markovic-nikola/tuxflow/releases")
+        .unwrap_or(RELEASES_URL)
         .to_string();
     let notes = body
         .get("body")
@@ -178,7 +191,17 @@ pub fn install_kind() -> InstallKind {
 
 /// Download the .deb to a temp path. Blocking. `current` only names the
 /// running version in the User-Agent.
+///
+/// The file is about to be installed as root from a directory every user
+/// of the machine can write to, so it is created exclusively under a name
+/// nobody could have prepared: a file another user put there first (and
+/// could rewrite between our download and apt reading it) is refused
+/// rather than written into, and the sticky bit keeps ours from being
+/// swapped afterwards.
 pub fn download_deb(current: &str, url: &str) -> Result<PathBuf, String> {
+    if !is_release_asset(url) {
+        return Err(format!("Refusing to install from {url}"));
+    }
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(120)))
         .build();
@@ -194,9 +217,31 @@ pub fn download_deb(current: &str, url: &str) -> Result<PathBuf, String> {
     std::io::copy(&mut response.body_mut().as_reader(), &mut bytes)
         .map_err(|e| format!("Download failed: {e}"))?;
 
-    let path = std::env::temp_dir().join(format!("tuxflow-update-{}.deb", now_secs()));
-    std::fs::write(&path, &bytes)
-        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    write_exclusive(&std::env::temp_dir(), &bytes)
+}
+
+/// Write `bytes` to a new file in `dir` that this call alone created
+/// (`O_EXCL`), readable by apt's sandbox user and writable by us only.
+fn write_exclusive(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or_default();
+    let path = dir.join(format!(
+        "tuxflow-update-{}-{}-{nanos:09}.deb",
+        now_secs(),
+        std::process::id()
+    ));
+    let failed = |e: std::io::Error| format!("Could not write {}: {e}", path.display());
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(&path)
+        .map_err(failed)?;
+    file.write_all(bytes).map_err(failed)?;
     Ok(path)
 }
 
@@ -420,6 +465,42 @@ mod tests {
         let (relauncher, quick) = run_relauncher(quick, Duration::from_secs(15));
         assert!(relauncher.success());
         assert!(quick.success(), "exited on its own, untouched");
+    }
+
+    #[test]
+    fn only_this_projects_release_assets_are_installable() {
+        let ok = format!("{RELEASES_URL}/download/v0.2.40/tuxflow_0.2.40-1_amd64.deb");
+        assert!(is_release_asset(&ok));
+        for bad in [
+            "https://github.com/someone-else/tuxflow/releases/download/v9/tuxflow_9_amd64.deb",
+            "https://github.com/markovic-nikola/tuxflow/releases-evil/download/x.deb",
+            "https://github.com/markovic-nikola/tuxflow/releases/download/../../../x/y.deb",
+            "https://github.com/markovic-nikola/tuxflow/releases/download/",
+            "http://github.com/markovic-nikola/tuxflow/releases/download/v1/a.deb",
+            "file:///tmp/evil.deb",
+            "",
+        ] {
+            assert!(!is_release_asset(bad), "{bad}");
+        }
+        assert!(download_deb("0.0.0", "file:///tmp/evil.deb").is_err());
+    }
+
+    #[test]
+    fn the_download_lands_in_a_file_nobody_else_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let first = write_exclusive(dir.path(), b"deb").unwrap();
+        let second = write_exclusive(dir.path(), b"deb").unwrap();
+        assert_ne!(first, second, "names never repeat");
+        assert_eq!(std::fs::read(&first).unwrap(), b"deb");
+        let mode = std::fs::metadata(&first).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o022, 0, "writable by its owner alone");
+        // A name someone got to first is an error, never written into.
+        let taken = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&first);
+        assert!(taken.is_err());
     }
 
     #[test]

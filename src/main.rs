@@ -7470,14 +7470,16 @@ impl App {
     }
 
     /// The accounts worth drawing: those of a provider with an agent
-    /// RUNNING somewhere. A machine keeps a CLI's numbers long after its
+    /// RUNNING somewhere, minus any whose windows have all started over
+    /// since they were read (a login no longer in use). A machine keeps a CLI's numbers long after its
     /// last use, and a provider nobody has open is noise in the card and
     /// must never be what the ring shows.
     fn usage_shown(&self) -> impl Iterator<Item = &AccountUsage> {
         let running = self.usage_running_kinds();
+        let now = unix_now();
         self.usage
             .iter()
-            .filter(move |a| running.contains(&a.provider))
+            .filter(move |a| running.contains(&a.provider) && !a.expired(now))
     }
 
     /// Providers with a reporting agent running, in any project.
@@ -7628,7 +7630,7 @@ impl App {
         }
         for kind in running.into_iter().filter(|k| !read.contains(k)) {
             col = col.push(note(format!(
-                "No reading from {} yet.",
+                "No reading from {} yet. It arrives with the first reply of an agent started from now on.",
                 usage::provider_name(kind)
             )));
         }

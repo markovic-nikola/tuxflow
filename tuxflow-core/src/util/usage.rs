@@ -69,6 +69,15 @@ impl AccountUsage {
         (provider_rank(self.provider), account)
     }
 
+    /// Nothing left to say at `now`: every window it reported has since
+    /// started over. An account's file outlives its use (a login switched
+    /// away from, a CLI not opened for months), and what remains would
+    /// read as "0 % used" forever.
+    pub fn expired(&self, now: u64) -> bool {
+        let mut windows = self.five_hour.iter().chain(self.week.iter()).peekable();
+        windows.peek().is_some() && windows.all(|w| w.resets_at.is_some_and(|at| at <= now))
+    }
+
     /// The fuller of the two windows at `now`: the one that will stop the
     /// user first, and so the one worth drawing.
     pub fn tightest(&self, now: u64) -> Option<(WindowKind, f32)> {
@@ -156,35 +165,51 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(300);
 pub const MIN_GAP: Duration = Duration::from_secs(10);
 
 /// Where Claude Code's status line saves what it was handed, relative to
-/// `$HOME`. One file per machine login; a macro so the writer and the
-/// reader below are built from the same literal.
-macro_rules! claude_dump {
+/// `$HOME`: one file per ACCOUNT, `claude-<account id>.usage`. A macro so
+/// the writer and the reader below are built from the same literal.
+macro_rules! usage_dir {
     () => {
-        ".cache/tuxflow/usage/claude.json"
+        ".cache/tuxflow/usage"
     };
 }
 
 /// A `statusLine` command for Claude Code that prints nothing and saves
 /// the JSON it is handed, which is the only place Claude Code exposes a
 /// subscriber's limits. Inline shell, so there is nothing to install on a
-/// host. An update without `rate_limits` (every one before a session's
-/// first reply) is dropped rather than saved over a good reading, and the
-/// file is renamed into place so a reader never sees half of it.
+/// host.
+///
+/// The file is the account's, named and stamped by the command itself:
+/// it runs in the agent's environment, so `CLAUDE_CONFIG_DIR` says which
+/// login this agent is (`claude` beside a `cc` alias pointing at a second
+/// config directory is two accounts on one machine), and that directory's
+/// `.claude.json` names the account. Until 0.2.41 there was one file per
+/// machine and the reader guessed the account from the default directory:
+/// two logins overwrote each other, under the wrong name. What it writes
+/// are [`parse_reading`]'s own record lines. An update without
+/// `rate_limits` (every one before a session's first reply) is dropped
+/// rather than saved over a good reading, and the file is renamed into
+/// place so a reader never sees half of it.
 pub const CLAUDE_STATUSLINE: &str = concat!(
-    r#"f="$HOME/"#,
-    claude_dump!(),
-    r#""; mkdir -p "${f%/*}"; cat > "$f.$$"; if grep -q '"rate_limits"' "$f.$$"; then mv "$f.$$" "$f"; else rm -f "$f.$$"; fi"#
+    r#"d="$HOME/"#,
+    usage_dir!(),
+    r#""; j="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"; a=$(grep -o '"accountUuid"[^,}]*' "$j" 2>/dev/null | head -n 1); e=$(grep -o '"emailAddress"[^,}]*' "$j" 2>/dev/null | head -n 1); n=$(printf %s "$a" | tr -cd 'a-zA-Z0-9-'); f="$d/claude-${n#accountUuid}.usage"; mkdir -p "$d"; { echo "claude-account $a"; echo "claude-email $e"; printf 'claude '; tr -d '\n'; echo; } > "$f.$$"; if grep -q '"rate_limits"' "$f.$$"; then mv "$f.$$" "$f"; else rm -f "$f.$$"; fi"#
 );
 
 /// Collects every usage file on a machine in one go. Output is one record
 /// per line, `<tag> <payload>`, parsed by [`parse_reading`]; a machine with
-/// no agent installed prints nothing. POSIX sh, no jq — hosts are not ours
-/// to install things on.
+/// no agent installed prints nothing and still exits 0 — a failure means
+/// "could not ask" to [`read`]. POSIX sh, no jq — hosts are not ours to
+/// install things on.
 ///
 /// Codex: the newest rollout that carries limits, and in it the last line
 /// with a real window (a rollout also logs limit blocks for other meters,
 /// with `"primary":null`). Only the newest few files are searched, so a
 /// machine with years of sessions costs the same as a new one.
+///
+/// Claude: every account's file, each preceded by its age. A status line
+/// of the user's own is looked for in every `~/.claude*` directory — the
+/// reader cannot know which config directory an agent will be started
+/// with, so one anywhere keeps TuxFlow's off the whole machine.
 pub const READ_SCRIPT: &str = concat!(
     r#"c="${CODEX_HOME:-$HOME/.codex}"
 if [ -d "$c/sessions" ]; then
@@ -195,23 +220,17 @@ if [ -d "$c/sessions" ]; then
     if [ -n "$l" ]; then echo "codex $l"; break; fi
   done
 fi
-if grep -q '"statusLine"' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null; then
+if grep -q '"statusLine"' "$HOME"/.claude*/settings.json 2>/dev/null; then
   echo "claude-statusline own"
 fi
-j="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
-if [ -f "$j" ]; then
-  a=$(grep -o '"accountUuid"[^,}]*' "$j" | head -n 1)
-  [ -n "$a" ] && echo "claude-account $a"
-  a=$(grep -o '"emailAddress"[^,}]*' "$j" | head -n 1)
-  [ -n "$a" ] && echo "claude-email $a"
-fi
-d="$HOME/"#,
-    claude_dump!(),
-    r#""
-if [ -f "$d" ]; then
-  echo "claude-at $(stat -c %Y "$d" 2>/dev/null)"
-  printf 'claude '; tr -d '\n' < "$d"; echo
-fi
+for f in "$HOME/"#,
+    usage_dir!(),
+    r#""/claude-*.usage; do
+  [ -f "$f" ] || continue
+  echo "claude-at $(stat -c %Y "$f" 2>/dev/null)"
+  cat "$f"
+done
+exit 0
 "#
 );
 
@@ -219,8 +238,8 @@ fi
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reading {
     pub accounts: Vec<AccountUsage>,
-    /// The user has a `statusLine` of their own in Claude Code's settings
-    /// there. Claude Code runs ONE status line, so TuxFlow's must not be
+    /// The user has a `statusLine` of their own in one of Claude Code's
+    /// settings files there. Claude Code runs ONE status line, so TuxFlow's must not be
     /// passed to agents on that machine ([`with_status_line`]).
     pub own_status_line: bool,
 }
@@ -265,7 +284,12 @@ pub fn read(host: Option<&str>) -> Option<Reading> {
                 .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
                 .arg(host)
                 .arg("--")
-                .arg(READ_SCRIPT);
+                // Under `sh`, by name: ssh hands the line to the LOGIN
+                // shell, and zsh aborts on a pattern that matches nothing
+                // (no usage file yet). That exit made a zsh host one that
+                // "could not be asked", so it never got a status line, so
+                // it never had a file (0.2.41, caught before release).
+                .arg(format!("sh -c {}", crate::remote::sh_quote(READ_SCRIPT)));
             crate::remote::git::output_within(cmd, LIMIT)
         }
     };
@@ -283,9 +307,8 @@ fn grepped_value(fragment: &str) -> Option<String> {
 /// [`READ_SCRIPT`]'s output → the accounts that machine knows about.
 pub fn parse_reading(output: &str, host: Option<&str>) -> Reading {
     let mut codex_account = None;
-    let mut claude_account = None;
-    let mut claude_email = None;
-    let mut claude_at = 0;
+    // A Claude file's header lines describe the `claude` record after them.
+    let (mut claude_account, mut claude_email, mut claude_at) = (None, None, 0);
     let mut own_status_line = false;
     let mut found = Vec::new();
     for line in output.lines() {
@@ -299,20 +322,23 @@ pub fn parse_reading(output: &str, host: Option<&str>) -> Reading {
             "claude-statusline" => own_status_line = true,
             "claude-at" => claude_at = payload.trim().parse().unwrap_or(0),
             "codex" => found.extend(parse_codex(payload)),
-            "claude" => found.extend(parse_claude(payload)),
+            "claude" => {
+                let header = (claude_account.take(), claude_email.take());
+                let at = std::mem::take(&mut claude_at);
+                if let Some(mut usage) = parse_claude(payload) {
+                    usage.account = header.0.unwrap_or_default();
+                    usage.label = header.1;
+                    usage.sampled_at = at;
+                    found.push(usage);
+                }
+            }
             _ => {}
         }
     }
     for usage in &mut found {
         usage.host = host.map(String::from);
-        match usage.provider {
-            AgentKind::Codex => usage.account = codex_account.clone().unwrap_or_default(),
-            AgentKind::Claude => {
-                usage.account = claude_account.clone().unwrap_or_default();
-                usage.label = claude_email.clone();
-                usage.sampled_at = claude_at;
-            }
-            _ => {}
+        if usage.provider == AgentKind::Codex {
+            usage.account = codex_account.clone().unwrap_or_default();
         }
     }
     Reading {
@@ -535,6 +561,18 @@ mod tests {
     }
 
     #[test]
+    fn an_account_whose_windows_all_started_over_has_nothing_to_show() {
+        let mut usage = parse_reading(&reading(), None).accounts.remove(1);
+        let (five, week) = (1777340000, 1777900000);
+        assert!(!usage.expired(five - 1));
+        assert!(!usage.expired(five), "the week is still running");
+        assert!(usage.expired(week));
+        // No reset time known: never written off.
+        usage.week.as_mut().unwrap().resets_at = None;
+        assert!(!usage.expired(week));
+    }
+
+    #[test]
     fn spans_read_like_a_person_says_them() {
         assert_eq!(span(40), "under a minute");
         assert_eq!(span(12 * 60), "12 min");
@@ -542,11 +580,27 @@ mod tests {
         assert_eq!(span(3 * 86_400 + 4 * 3600), "3 d 4 h");
     }
 
+    /// A machine with nothing on it has still ANSWERED: that answer is
+    /// what lets its Claude agents be given the status line at all.
+    #[test]
+    fn an_empty_machine_answers_successfully() {
+        let home = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(READ_SCRIPT)
+            .env("HOME", home.path())
+            .env_remove("CODEX_HOME")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(out.stdout.is_empty());
+    }
+
     /// Both halves must name the same file, or the ring reads nothing.
     #[test]
     fn the_status_line_writes_where_the_script_reads() {
-        assert!(CLAUDE_STATUSLINE.contains(claude_dump!()));
-        assert!(READ_SCRIPT.contains(claude_dump!()));
+        assert!(CLAUDE_STATUSLINE.contains(usage_dir!()));
+        assert!(READ_SCRIPT.contains(usage_dir!()));
     }
 
     /// The scripts against real files: a scratch HOME with a Codex rollout
@@ -572,14 +626,19 @@ mod tests {
             "{\n  \"tokens\": {\n    \"account_id\": \"acct-1\",\n    \"x\": 1\n  }\n}\n",
         )
         .unwrap();
-        let sh = |script: &str, stdin: &str| {
+        // `config`: the agent's CLAUDE_CONFIG_DIR, as a `cc` alias sets it.
+        let sh_as = |script: &str, stdin: &str, config: Option<&str>| {
             use std::io::Write;
-            let mut child = std::process::Command::new("sh")
-                .arg("-c")
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c")
                 .arg(script)
                 .env("HOME", home.path())
                 .env_remove("CODEX_HOME")
-                .env_remove("CLAUDE_CONFIG_DIR")
+                .env_remove("CLAUDE_CONFIG_DIR");
+            if let Some(dir) = config {
+                cmd.env("CLAUDE_CONFIG_DIR", home.path().join(dir));
+            }
+            let mut child = cmd
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .spawn()
@@ -592,6 +651,7 @@ mod tests {
                 .unwrap();
             String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
         };
+        let sh = |script: &str, stdin: &str| sh_as(script, stdin, None);
         let update =
             r#"{"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":1777340000}}}"#;
         assert_eq!(sh(CLAUDE_STATUSLINE, update), "");
@@ -607,10 +667,45 @@ mod tests {
         assert!(found[1].week.is_none());
         assert!(found[1].sampled_at > 0);
 
-        // A status line of the user's own is reported, so ours stays out.
+        // Two logins on one machine, the second behind its own config
+        // directory: each agent's status line files under ITS account, so
+        // neither overwrites the other and both come back named.
+        std::fs::write(
+            home.path().join(".claude.json"),
+            "{\n  \"oauthAccount\": {\n    \"accountUuid\": \"uuid-work\",\n    \"emailAddress\": \"work@example.com\"\n  }\n}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.path().join(".claude-private")).unwrap();
+        std::fs::write(
+            home.path().join(".claude-private/.claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"uuid-private","emailAddress":"me@example.com"}}"#,
+        )
+        .unwrap();
+        sh(CLAUDE_STATUSLINE, update);
+        let private = update.replace("40", "75");
+        sh_as(CLAUDE_STATUSLINE, &private, Some(".claude-private"));
+        // The default login's agent reporting again leaves the other alone.
+        sh(CLAUDE_STATUSLINE, update);
+        let mut claudes: Vec<_> = parse_reading(&sh(READ_SCRIPT, ""), None)
+            .accounts
+            .into_iter()
+            .filter(|a| a.provider == AgentKind::Claude && !a.account.is_empty())
+            .map(|a| (a.account, a.label, a.five_hour.unwrap().used_percent))
+            .collect();
+        claudes.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            claudes,
+            [
+                ("uuid-private".into(), Some("me@example.com".into()), 75.0),
+                ("uuid-work".into(), Some("work@example.com".into()), 40.0),
+            ]
+        );
+
+        // A status line of the user's own, in either config directory, is
+        // reported, so ours stays out.
         std::fs::create_dir_all(home.path().join(".claude")).unwrap();
         std::fs::write(
-            home.path().join(".claude/settings.json"),
+            home.path().join(".claude-private/settings.json"),
             r#"{"statusLine": {"type": "command", "command": "mine.sh"}}"#,
         )
         .unwrap();

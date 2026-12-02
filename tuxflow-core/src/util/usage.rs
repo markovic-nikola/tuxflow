@@ -78,6 +78,13 @@ impl AccountUsage {
         windows.peek().is_some() && windows.all(|w| w.resets_at.is_some_and(|at| at <= now))
     }
 
+    /// How old the sample is at `now`, once that is worth saying
+    /// ([`AGED_AFTER`]); `None` for a fresh one or an unknown time.
+    pub fn aged(&self, now: u64) -> Option<u64> {
+        let age = now.checked_sub(self.sampled_at)?;
+        (self.sampled_at > 0 && age >= AGED_AFTER.as_secs()).then_some(age)
+    }
+
     /// The fuller of the two windows at `now`: the one that will stop the
     /// user first, and so the one worth drawing.
     pub fn tightest(&self, now: u64) -> Option<(WindowKind, f32)> {
@@ -133,6 +140,11 @@ pub const WARN_PERCENT: f32 = 80.0;
 /// The share at which it is drawn as nearly spent.
 pub const CRIT_PERCENT: f32 = 95.0;
 
+/// A sample older than this is shown with its age. Limits move with use
+/// from anywhere (the provider's own apps included) while an idle agent's
+/// file stands still, and an agent without the status line never writes.
+pub const AGED_AFTER: Duration = Duration::from_secs(15 * 60);
+
 /// A length of time for a person: "under a minute", "12 min", "1 h 12 min",
 /// "3 d 4 h". Relative on purpose — a reset shown as a clock time would
 /// need the viewer's time zone, and "in how long" is the question anyway.
@@ -173,6 +185,15 @@ macro_rules! usage_dir {
     };
 }
 
+/// Shell that names the login behind the `.claude.json` at `$j`: its
+/// account id into `$a`, its email into `$e`, both as grep cut them out
+/// ([`grepped_value`] reads them). Shared by the writer and the reader.
+macro_rules! claude_who {
+    () => {
+        r#"a=$(grep -o '"accountUuid"[^,}]*' "$j" 2>/dev/null | head -n 1); e=$(grep -o '"emailAddress"[^,}]*' "$j" 2>/dev/null | head -n 1)"#
+    };
+}
+
 /// A `statusLine` command for Claude Code that prints nothing and saves
 /// the JSON it is handed, which is the only place Claude Code exposes a
 /// subscriber's limits. Inline shell, so there is nothing to install on a
@@ -192,7 +213,9 @@ macro_rules! usage_dir {
 pub const CLAUDE_STATUSLINE: &str = concat!(
     r#"d="$HOME/"#,
     usage_dir!(),
-    r#""; j="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"; a=$(grep -o '"accountUuid"[^,}]*' "$j" 2>/dev/null | head -n 1); e=$(grep -o '"emailAddress"[^,}]*' "$j" 2>/dev/null | head -n 1); n=$(printf %s "$a" | tr -cd 'a-zA-Z0-9-'); f="$d/claude-${n#accountUuid}.usage"; mkdir -p "$d"; { echo "claude-account $a"; echo "claude-email $e"; printf 'claude '; tr -d '\n'; echo; } > "$f.$$"; if grep -q '"rate_limits"' "$f.$$"; then mv "$f.$$" "$f"; else rm -f "$f.$$"; fi"#
+    r#""; j="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"; "#,
+    claude_who!(),
+    r#"; n=$(printf %s "$a" | tr -cd 'a-zA-Z0-9-'); f="$d/claude-${n#accountUuid}.usage"; mkdir -p "$d"; { echo "claude-account $a"; echo "claude-email $e"; printf 'claude '; tr -d '\n'; echo; } > "$f.$$"; if grep -q '"rate_limits"' "$f.$$"; then mv "$f.$$" "$f"; else rm -f "$f.$$"; fi"#
 );
 
 /// Collects every usage file on a machine in one go. Output is one record
@@ -206,7 +229,14 @@ pub const CLAUDE_STATUSLINE: &str = concat!(
 /// with `"primary":null`). Only the newest few files are searched, so a
 /// machine with years of sessions costs the same as a new one.
 ///
-/// Claude: every account's file, each preceded by its age. A status line
+/// Claude: every account's file, each preceded by its age, then 0.2.40's
+/// one-per-machine `claude.json` if it is there. Agents on a host outlive
+/// the app (tmux), so one started by 0.2.40 keeps writing that file — and
+/// only that file — until it is restarted, however new the app reading it
+/// is; without this its account showed a reading from before the upgrade
+/// as if it were current. The update names its transcript, which lies in
+/// the agent's config directory, and that says whose it is. The same
+/// account's own file, when newer, wins in [`merge`]. A status line
 /// of the user's own is looked for in every `~/.claude*` directory — the
 /// reader cannot know which config directory an agent will be started
 /// with, so one anywhere keeps TuxFlow's off the whole machine.
@@ -230,6 +260,21 @@ for f in "$HOME/"#,
   echo "claude-at $(stat -c %Y "$f" 2>/dev/null)"
   cat "$f"
 done
+f="$HOME/"#,
+    usage_dir!(),
+    r#"/claude.json"
+if [ -f "$f" ]; then
+  d=$(grep -o '"transcript_path":"[^"]*' "$f" | head -n 1)
+  d=${d#*:\"}; d=${d%%/projects/*}
+  if [ "$d" = "$HOME/.claude" ]; then j="$HOME/.claude.json"; else j="$d/.claude.json"; fi
+  "#,
+    claude_who!(),
+    r#"
+  echo "claude-at $(stat -c %Y "$f" 2>/dev/null)"
+  echo "claude-account $a"
+  echo "claude-email $e"
+  printf 'claude '; tr -d '\n' < "$f"; echo
+fi
 exit 0
 "#
 );
@@ -573,6 +618,17 @@ mod tests {
     }
 
     #[test]
+    fn only_an_old_sample_is_shown_with_its_age() {
+        let usage = parse_reading(&reading(), None).accounts.remove(1);
+        let at = usage.sampled_at;
+        assert_eq!(usage.aged(at + 60), None);
+        assert_eq!(usage.aged(at + 3600), Some(3600));
+        // A host clock ahead of ours, or no time at all: nothing to say.
+        assert_eq!(usage.aged(at - 5), None);
+        assert_eq!(blank(AgentKind::Claude).aged(at), None);
+    }
+
+    #[test]
     fn spans_read_like_a_person_says_them() {
         assert_eq!(span(40), "under a minute");
         assert_eq!(span(12 * 60), "12 min");
@@ -699,6 +755,28 @@ mod tests {
                 ("uuid-private".into(), Some("me@example.com".into()), 75.0),
                 ("uuid-work".into(), Some("work@example.com".into()), 40.0),
             ]
+        );
+
+        // An agent 0.2.40 started is still writing that release's one
+        // file per machine: read too, and filed under the login whose
+        // config directory its transcript lies in.
+        std::fs::write(
+            home.path().join(usage_dir!()).join("claude.json"),
+            format!(
+                "{{\"transcript_path\":\"{}/.claude-private/projects/p/s.jsonl\",\"rate_limits\":{{\"seven_day\":{{\"used_percentage\":90,\"resets_at\":1777900000}}}}}}\n",
+                home.path().display()
+            ),
+        )
+        .unwrap();
+        let legacy: Vec<_> = parse_reading(&sh(READ_SCRIPT, ""), None)
+            .accounts
+            .into_iter()
+            .filter(|a| a.week.is_some_and(|w| w.used_percent == 90.0))
+            .map(|a| (a.account, a.label, a.sampled_at > 0))
+            .collect();
+        assert_eq!(
+            legacy,
+            [("uuid-private".into(), Some("me@example.com".into()), true)]
         );
 
         // A status line of the user's own, in either config directory, is

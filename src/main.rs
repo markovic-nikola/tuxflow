@@ -7577,11 +7577,27 @@ impl App {
         .spacing(14);
 
         for account in self.usage_shown() {
+            // An old sample says so: the numbers under it are what the
+            // account stood at THEN, not now.
+            let aged = match account.aged(now) {
+                Some(secs) => format!("as of {} ago", usage::span(secs)),
+                None => String::new(),
+            };
             let mut block = column![
-                text(self.usage_account_name(account))
-                    .size(14)
-                    .font(bold())
-                    .color(pal().text)
+                row![
+                    text(self.usage_account_name(account))
+                        .size(14)
+                        .font(bold())
+                        .color(pal().text),
+                    text(aged)
+                        .size(12.5)
+                        .color(pal().text_secondary)
+                        .wrapping(iced::widget::text::Wrapping::None)
+                        .width(Length::Fill)
+                        .align_x(iced::Alignment::End),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
             ]
             .spacing(8);
             for (kind, window) in [

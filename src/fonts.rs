@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use iced::advanced::graphics::text::cosmic_text::fontdb;
@@ -73,6 +74,104 @@ pub fn saved_family(role: Role, saved: &str) -> &str {
         "" => role.system,
         family => family,
     }
+}
+
+/// How many font files are read at once while warming. The reads are
+/// latency-bound, so this is past what parsing alone would want.
+const WARM_THREADS: usize = 16;
+
+/// Pull into the page cache the few pages of each installed font that
+/// iced's font system is about to read, and nothing else.
+///
+/// iced's font system opens and parses EVERY installed font file on first
+/// use, one after another, before the window exists. The parse needs a
+/// few tables per face, but it reads through a plain mapping, and the
+/// kernel answers each fault with readahead — whole files where the
+/// device's `read_ahead_kb` is large. So the first launch after a boot
+/// read all 400 MB of 750 font files to learn their names: 9 s on a root
+/// disk linked at USB 2.0 speed, 26 s with the desktop still starting
+/// around it, and no window for any of it (2026-12-02). Later launches
+/// find it all cached and take a tenth of a second.
+///
+/// The scan cannot be skipped or handed a cached result — it lives in
+/// `iced_graphics::text::font_system`. What can be done is to run the
+/// SAME parse first, over mappings with readahead off (`MADV_RANDOM`):
+/// that reads only the pages the parse touches, a few megabytes in all.
+/// iced's pass then faults on exactly those pages, finds them cached, and
+/// a cached page triggers no readahead. Reading in parallel was tried
+/// alone and bought nothing: the disk was the limit, not the queue.
+///
+/// The directories are fontdb's no-fontconfig list; a file outside them
+/// is simply left for iced's pass to read the slow way.
+pub fn warm_page_cache() {
+    let mut roots = vec![
+        PathBuf::from("/usr/share/fonts"),
+        PathBuf::from("/usr/local/share/fonts"),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        roots.push(home.join(".fonts"));
+        roots.push(home.join(".local/share/fonts"));
+    }
+    let mut files = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(dir) = roots.pop() {
+        // Symlinked directories are followed (fontdb does); `seen` ends a
+        // cycle.
+        let Ok(canonical) = dir.canonicalize() else {
+            continue;
+        };
+        if !seen.insert(canonical) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                roots.push(path);
+            } else if is_font_file(&path) {
+                files.push(path);
+            }
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..WARM_THREADS.min(files.len()) {
+            scope.spawn(|| {
+                while let Some(path) =
+                    files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let _ = parse_without_readahead(path);
+                }
+            });
+        }
+    });
+}
+
+/// fontdb's own parse of one file, for the page faults alone: the
+/// database is thrown away.
+fn parse_without_readahead(path: &Path) -> std::io::Result<()> {
+    let file = std::fs::File::open(path)?;
+    // SAFETY: the mapping is read-only and private to this call. A font
+    // file rewritten underneath it could fault, which is the risk fontdb's
+    // own mapping of the same file takes a moment later.
+    let map = unsafe { memmap2::Mmap::map(&file)? };
+    map.advise(memmap2::Advice::Random)?;
+    fontdb::Database::new().load_font_source(fontdb::Source::SharedFile(
+        path.to_path_buf(),
+        std::sync::Arc::new(map),
+    ));
+    Ok(())
+}
+
+/// The extensions fontdb loads from a font directory.
+fn is_font_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["ttf", "ttc", "otf", "otc"]
+            .iter()
+            .any(|known| e.eq_ignore_ascii_case(known))
+    })
 }
 
 /// What the pickers need to know about one installed family.

@@ -328,6 +328,10 @@ fn main() -> iced::Result {
     if let instance::Claim::Forwarded = instance::claim(&keys) {
         return Ok(());
     }
+    // Ahead of anything that touches iced's font system: its scan of
+    // every installed font is what a first launch after boot waits on,
+    // and this makes that scan cheap from a cold cache.
+    fonts::warm_page_cache();
     // VTE set TERM for its children silently; on this stack it is the
     // embedder's job (spike finding — top/less break without it).
     alacritty_terminal::tty::setup_env();

@@ -5073,6 +5073,7 @@ dependencies = [
  "iced",
  "iced_term",
  "log",
+ "memmap2",
  "open",
  "png 0.18.1",
  "tokio",

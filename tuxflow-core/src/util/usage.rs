@@ -56,6 +56,10 @@ pub struct AccountUsage {
     pub week: Option<Window>,
     /// Unix seconds at which the provider reported these numbers.
     pub sampled_at: u64,
+    /// An agent is running under this account on some machine that was
+    /// read. Also `true` wherever that cannot be told: Codex, and a
+    /// machine on which no Claude Code process was found at all.
+    pub in_use: bool,
 }
 
 impl AccountUsage {
@@ -135,10 +139,10 @@ pub fn provider_name(kind: AgentKind) -> &'static str {
 
 /// The share at which a window is drawn as a warning. One constant for the
 /// ring and the card, so they cannot disagree about what "nearly out" is.
-pub const WARN_PERCENT: f32 = 80.0;
+pub const WARN_PERCENT: f32 = 60.0;
 
 /// The share at which it is drawn as nearly spent.
-pub const CRIT_PERCENT: f32 = 95.0;
+pub const CRIT_PERCENT: f32 = 90.0;
 
 /// A sample older than this is shown with its age. Limits move with use
 /// from anywhere (the provider's own apps included) while an idle agent's
@@ -235,8 +239,16 @@ pub const CLAUDE_STATUSLINE: &str = concat!(
 /// only that file — until it is restarted, however new the app reading it
 /// is; without this its account showed a reading from before the upgrade
 /// as if it were current. The update names its transcript, which lies in
-/// the agent's config directory, and that says whose it is. The same
-/// account's own file, when newer, wins in [`merge`]. A status line
+/// the agent's config directory, and that says whose it is: the
+/// directory's own `.claude.json` when it has one (it does whenever the
+/// agent was started with `CLAUDE_CONFIG_DIR`, even one naming the default
+/// `~/.claude`), else `~/.claude.json` — which may hold a third login
+/// entirely, and 0.2.42 showed that one's name over this file. The same
+/// account's own file, when newer, wins in [`merge`]. Last, the login of
+/// every Claude Code process running there (`claude-active`), read from
+/// the process's own environment: a machine keeps a file for every
+/// account ever used on it, and only those at work belong in the card
+/// ([`AccountUsage::in_use`]). A status line
 /// of the user's own is looked for in every `~/.claude*` directory — the
 /// reader cannot know which config directory an agent will be started
 /// with, so one anywhere keeps TuxFlow's off the whole machine.
@@ -266,7 +278,7 @@ f="$HOME/"#,
 if [ -f "$f" ]; then
   d=$(grep -o '"transcript_path":"[^"]*' "$f" | head -n 1)
   d=${d#*:\"}; d=${d%%/projects/*}
-  if [ "$d" = "$HOME/.claude" ]; then j="$HOME/.claude.json"; else j="$d/.claude.json"; fi
+  if [ -f "$d/.claude.json" ]; then j="$d/.claude.json"; else j="$HOME/.claude.json"; fi
   "#,
     claude_who!(),
     r#"
@@ -275,6 +287,16 @@ if [ -f "$f" ]; then
   echo "claude-email $e"
   printf 'claude '; tr -d '\n' < "$f"; echo
 fi
+for p in $(pgrep -u "$(id -u)" -x claude 2>/dev/null); do
+  v=$(tr '\000' '\n' < "/proc/$p/environ" 2>/dev/null)
+  d=$(printf '%s\n' "$v" | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1)
+  h=$(printf '%s\n' "$v" | sed -n 's/^HOME=//p' | head -n 1)
+  j="${d:-${h:-$HOME}}/.claude.json"
+  "#,
+    claude_who!(),
+    r#"
+  [ -n "$a" ] && echo "claude-active $a"
+done
 exit 0
 "#
 );
@@ -355,6 +377,7 @@ pub fn parse_reading(output: &str, host: Option<&str>) -> Reading {
     // A Claude file's header lines describe the `claude` record after them.
     let (mut claude_account, mut claude_email, mut claude_at) = (None, None, 0);
     let mut own_status_line = false;
+    let mut active = Vec::new();
     let mut found = Vec::new();
     for line in output.lines() {
         let Some((tag, payload)) = line.split_once(' ') else {
@@ -365,6 +388,7 @@ pub fn parse_reading(output: &str, host: Option<&str>) -> Reading {
             "claude-account" => claude_account = grepped_value(payload),
             "claude-email" => claude_email = grepped_value(payload),
             "claude-statusline" => own_status_line = true,
+            "claude-active" => active.extend(grepped_value(payload)),
             "claude-at" => claude_at = payload.trim().parse().unwrap_or(0),
             "codex" => found.extend(parse_codex(payload)),
             "claude" => {
@@ -384,6 +408,8 @@ pub fn parse_reading(output: &str, host: Option<&str>) -> Reading {
         usage.host = host.map(String::from);
         if usage.provider == AgentKind::Codex {
             usage.account = codex_account.clone().unwrap_or_default();
+        } else {
+            usage.in_use = active.is_empty() || active.contains(&usage.account);
         }
     }
     Reading {
@@ -401,6 +427,7 @@ fn blank(provider: AgentKind) -> AccountUsage {
         five_hour: None,
         week: None,
         sampled_at: 0,
+        in_use: true,
     }
 }
 
@@ -492,9 +519,12 @@ pub fn merge(readings: impl IntoIterator<Item = AccountUsage>) -> Vec<AccountUsa
                 slot.insert(usage);
             }
             std::collections::btree_map::Entry::Occupied(mut slot) => {
+                // In use anywhere is in use, whichever sample is kept.
+                let in_use = usage.in_use || slot.get().in_use;
                 if usage.sampled_at > slot.get().sampled_at {
                     slot.insert(usage);
                 }
+                slot.get_mut().in_use = in_use;
             }
         }
     }
@@ -629,6 +659,26 @@ mod tests {
     }
 
     #[test]
+    fn an_account_no_agent_runs_under_is_not_in_use() {
+        let two = "claude-account \"accountUuid\": \"a\"\nclaude {\"rate_limits\":{\"seven_day\":{\"used_percentage\":1}}}\n\
+                   claude-account \"accountUuid\": \"b\"\nclaude {\"rate_limits\":{\"seven_day\":{\"used_percentage\":2}}}\n";
+        let in_use = |out: &str| -> Vec<bool> {
+            let accounts = parse_reading(out, None).accounts;
+            accounts.iter().map(|a| a.in_use).collect()
+        };
+        // No process found at all: it cannot be told, so nothing is hidden.
+        assert_eq!(in_use(two), [true, true]);
+        let one = format!("{two}claude-active \"accountUuid\": \"b\"\n");
+        assert_eq!(in_use(&one), [false, true]);
+        // In use on one machine is in use, whichever sample is kept.
+        let mut here = parse_reading(&one, None).accounts;
+        let mut there = parse_reading(&one.replace("\"b\"\n", "\"a\"\n"), Some("h")).accounts;
+        there[0].sampled_at = 5;
+        here.append(&mut there);
+        assert!(merge(here).iter().all(|a| a.in_use));
+    }
+
+    #[test]
     fn spans_read_like_a_person_says_them() {
         assert_eq!(span(40), "under a minute");
         assert_eq!(span(12 * 60), "12 min");
@@ -649,7 +699,11 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        assert!(out.stdout.is_empty());
+        // Not "prints nothing": agents of the developer's own running
+        // here are named, whatever HOME the script was given.
+        let reading = parse_reading(&String::from_utf8_lossy(&out.stdout), None);
+        assert_eq!(reading.accounts, []);
+        assert!(!reading.own_status_line);
     }
 
     /// Both halves must name the same file, or the ring reads nothing.
@@ -778,6 +832,26 @@ mod tests {
             legacy,
             [("uuid-private".into(), Some("me@example.com".into()), true)]
         );
+
+        // Only the login a running Claude Code belongs to is in use. The
+        // stand-in is `sleep` under Claude's process name; real agents on
+        // this machine have another HOME, so they name other accounts.
+        let fake = home.path().join("claude");
+        std::fs::copy("/bin/sleep", &fake).unwrap();
+        let mut agent = std::process::Command::new(&fake)
+            .arg("30")
+            .env("CLAUDE_CONFIG_DIR", home.path().join(".claude-private"))
+            .spawn()
+            .unwrap();
+        let reading = parse_reading(&sh(READ_SCRIPT, ""), None);
+        agent.kill().unwrap();
+        agent.wait().unwrap();
+        let in_use = |id: &str| {
+            let mut of = reading.accounts.iter().filter(|a| a.account == id);
+            of.all(|a| a.in_use)
+        };
+        assert!(in_use("uuid-private"));
+        assert!(!in_use("uuid-work"));
 
         // A status line of the user's own, in either config directory, is
         // reported, so ours stays out.

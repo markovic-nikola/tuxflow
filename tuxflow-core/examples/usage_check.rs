@@ -26,13 +26,20 @@ fn main() {
         "Claude Code status line of the user's own: {}",
         if reading.own_status_line { "yes" } else { "no" }
     );
-    let accounts = reading.accounts;
+    // As the app holds them: one entry per account.
+    let accounts = usage::merge(reading.accounts);
     for account in &accounts {
         println!(
-            "{} (account known: {}), sampled {} ago",
+            "{} {} (account known: {}), sampled {} ago, {}",
             usage::provider_name(account.provider),
+            account.label.as_deref().unwrap_or("-"),
             !account.account.is_empty(),
             usage::span(now.saturating_sub(account.sampled_at)),
+            if account.in_use {
+                "in use"
+            } else {
+                "no agent running"
+            },
         );
         for (name, window) in [("5 hours", account.five_hour), ("week", account.week)] {
             if let Some(w) = window {

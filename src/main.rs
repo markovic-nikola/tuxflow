@@ -7482,7 +7482,7 @@ impl App {
         let now = unix_now();
         self.usage
             .iter()
-            .filter(move |a| running.contains(&a.provider) && !a.expired(now))
+            .filter(move |a| running.contains(&a.provider) && a.in_use && !a.expired(now))
     }
 
     /// Providers with a reporting agent running, in any project.
@@ -8372,7 +8372,7 @@ impl App {
             iced::widget::tooltip(
                 button(usage_ring::ring(
                     used.map(|u| u / 100.0),
-                    used.map_or(pal().text, |u| usage_color(u, pal().text)),
+                    used.map_or(pal().text, |u| usage_color(u, usage_calm())),
                     theme::alpha(pal().wash, 0.22),
                 ))
                 .padding(7)
@@ -11179,9 +11179,10 @@ fn usage_window_name(kind: usage::WindowKind) -> &'static str {
     }
 }
 
-/// A used share's colour: `calm` until it nears the limit, then the
-/// restarting amber, then crashed red — the sidebar's own "attention" and
-/// "trouble" hues, both with light-scheme twins.
+/// A used share's colour, so the level reads without the number: `calm`
+/// while there is room, then the restarting amber, then crashed red — the
+/// sidebar's own "attention" and "trouble" hues, both with light-scheme
+/// twins.
 fn usage_color(used: f32, calm: iced::Color) -> iced::Color {
     if used >= usage::CRIT_PERCENT {
         CRASHED
@@ -11190,6 +11191,13 @@ fn usage_color(used: f32, calm: iced::Color) -> iced::Color {
     } else {
         calm
     }
+}
+
+/// The colour of a bar or ring with room left: the palette's semantic
+/// green ("fine"), which unlike an accent the user cannot repaint. Numbers
+/// stay in text colour until they need attention.
+fn usage_calm() -> iced::Color {
+    pal().git_added
 }
 
 /// One window's bar in the usage card.
@@ -11206,7 +11214,7 @@ fn usage_bar<'a>(used: f32) -> Element<'a, Event> {
             ..Default::default()
         }
     };
-    let fill = usage_color(used, pal().text_secondary);
+    let fill = usage_color(used, usage_calm());
     container(
         container(column![])
             .width(WIDTH * (used / 100.0).clamp(0.0, 1.0))

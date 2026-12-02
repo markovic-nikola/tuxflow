@@ -5064,7 +5064,7 @@ dependencies = [
 
 [[package]]
 name = "tuxflow"
-version = "0.2.43"
+version = "0.2.44"
 dependencies = [
  "alacritty_terminal",
  "arboard",

@@ -23,6 +23,7 @@ mod scheme;
 mod settings_ui;
 mod status_dot;
 mod theme;
+mod usage_ring;
 mod widgets;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -50,6 +51,7 @@ use tuxflow_core::util::banner;
 use tuxflow_core::util::icon_detector;
 use tuxflow_core::util::port_detector::{self, PortDetector, remap_url_port, rewrite_clicked_url};
 use tuxflow_core::util::update::{self, InstallKind, UpdateInfo};
+use tuxflow_core::util::usage::{self, AccountUsage};
 use tuxflow_core::util::watch::{self, WatchSet};
 
 use keys::{AppAction, AppKeys};
@@ -127,6 +129,10 @@ const SIDEBAR_MAX: f32 = 400.0;
 /// Width of the collapsed icon rail, and so the floor of the collapse
 /// glide: 16px icon + 7px button padding either side + 4px rail padding.
 const SIDEBAR_RAIL: f32 = 38.0;
+/// The first usage read: late enough for the startup probes to have
+/// delivered the remote projects whose machines it asks.
+const USAGE_FIRST_READ: Duration = Duration::from_secs(8);
+const USAGE_CARD_WIDTH: f32 = 320.0;
 
 /// The sidebar's category sections, in the order they are drawn. This is
 /// the single source for both the render loop and [`App::switch_targets`],
@@ -685,6 +691,25 @@ struct App {
     update_badge: UpdateBadge,
     /// The update card, when one of its stages is up.
     update_card: Option<UpdateCard>,
+    /// Agent subscription limits, one entry per account (merged over
+    /// machines): what the header ring and its card draw.
+    usage: Vec<AccountUsage>,
+    /// The last answer of each machine (`None` = this one), merged into
+    /// `usage`; kept apart so one machine's fresh answer replaces only
+    /// its own.
+    usage_by_machine: BTreeMap<Option<String>, Vec<AccountUsage>>,
+    /// Per machine that has answered: does the user keep a Claude Code
+    /// status line of their own there? Only a known `false` lets TuxFlow
+    /// pass its own to that machine's agents (`usage_line_for`).
+    usage_own_status_line: BTreeMap<Option<String>, bool>,
+    /// When each machine was last asked: several agents finishing together
+    /// share one read (`usage::MIN_GAP`).
+    usage_asked: BTreeMap<Option<String>, Instant>,
+    /// Reads in flight, for the card's "Reading…".
+    usage_pending: usize,
+    usage_read_at: Option<Instant>,
+    /// The usage card is up.
+    usage_open: bool,
     /// A dpkg-owned binary with a .deb on the release: the card can
     /// install in place. Probed with the check.
     update_can_install: bool,
@@ -1109,6 +1134,16 @@ enum Event {
     McpHealthTick,
     /// 10 s chain: which sessions are alive on each remote host?
     SessionsTick,
+    /// `usage::POLL_INTERVAL` chain: re-read every machine's agent usage.
+    UsageTick,
+    /// An agent on these machines finished a turn `usage::AFTER_TURN` ago.
+    UsageAfterTurn(BTreeSet<Option<String>>),
+    /// One machine's answer; `None` = it could not be asked.
+    UsageRead(Option<String>, Option<usage::Reading>),
+    /// The header ring was pressed.
+    ToggleUsage,
+    CloseUsage,
+    UsageRefresh,
     /// One host's answer; `asked_at` is when the question left, for
     /// [`ProcessEntry::adoptable`].
     SessionsListed {
@@ -1376,6 +1411,13 @@ impl App {
             file_hover: false,
             update_badge: UpdateBadge::Hidden,
             update_card: None,
+            usage: Vec::new(),
+            usage_by_machine: BTreeMap::new(),
+            usage_own_status_line: BTreeMap::new(),
+            usage_asked: BTreeMap::new(),
+            usage_pending: 0,
+            usage_read_at: None,
+            usage_open: false,
             update_can_install: false,
             composer: text_editor::Content::new(),
             composer_attachments: Vec::new(),
@@ -1491,6 +1533,9 @@ impl App {
             tokio::time::sleep(SESSIONS_POLL_INTERVAL),
             |_| Event::SessionsTick,
         ));
+        tasks.push(Task::perform(tokio::time::sleep(USAGE_FIRST_READ), |_| {
+            Event::UsageTick
+        }));
         // Check for updates in the background: now, then again every
         // `update::RECHECK_INTERVAL` (each answer schedules the next).
         if std::env::var("TUXFLOW_UI").as_deref() == Ok("drop") {
@@ -2121,6 +2166,7 @@ impl App {
         let scrollback = self.settings.appearance.scrollback_lines as usize;
         let palette = theme::terminal_palette(&self.settings.appearance.terminal_theme);
         let mcp_socket = self.mcp_socket_for(pidx);
+        let usage_line = self.usage_line_for(pidx);
         let project = &mut self.projects[pidx];
         let settings = processes::spawn_settings(
             &project.location,
@@ -2129,6 +2175,7 @@ impl App {
             scrollback,
             palette,
             mcp_socket.as_deref(),
+            usage_line,
         );
         let remote_agent = project.location.host().is_some()
             && project.entries[index].config.category == ProcessCategory::Agent;
@@ -4911,6 +4958,7 @@ impl App {
             && self.update_card.is_none()
             && self.confirm.is_none()
             && self.context_menu.is_none()
+            && !self.usage_open
             && !self.full_pane_open()
             && self.selected_run().is_some()
     }
@@ -5837,13 +5885,27 @@ impl App {
                 // Which agents are busy, on core's shared hysteresis. A
                 // card joins the sweep here; it only leaves at a pass
                 // boundary, so nothing blinks out mid-card.
+                // An agent going quiet is a turn ending, which is when its
+                // CLI learns its new usage: those machines get re-read.
+                let mut quiet = BTreeSet::new();
                 for project in &mut self.projects {
-                    let working = project
-                        .entries
-                        .iter_mut()
-                        .fold(false, |any, entry| entry.sample_activity() | any);
+                    let mut working = false;
+                    for entry in &mut project.entries {
+                        let was = entry.working;
+                        working |= entry.sample_activity();
+                        if was && !entry.working && reports_usage(entry) {
+                            quiet.insert(project.location.host().map(String::from));
+                        }
+                    }
                     project.sweeping |= working;
                 }
+                let after_turn = if quiet.is_empty() {
+                    Task::none()
+                } else {
+                    Task::perform(tokio::time::sleep(usage::AFTER_TURN), move |_| {
+                        Event::UsageAfterTurn(quiet)
+                    })
+                };
                 // GTK's per-project ticker does both on this cadence: the
                 // working dot and the idle-silence fallback.
                 self.check_agent_silence();
@@ -5858,10 +5920,13 @@ impl App {
                     Event::ActivityTick
                 });
                 match start {
-                    Some(generation) => {
-                        Task::batch([next, continues, Task::done(Event::SweepTick(generation))])
-                    }
-                    None => Task::batch([next, continues]),
+                    Some(generation) => Task::batch([
+                        next,
+                        continues,
+                        after_turn,
+                        Task::done(Event::SweepTick(generation)),
+                    ]),
+                    None => Task::batch([next, continues, after_turn]),
                 }
             }
             Event::SweepTick(generation) => {
@@ -5973,6 +6038,52 @@ impl App {
                 Task::perform(tokio::time::sleep(MCP_HEALTH_INTERVAL), |_| {
                     Event::McpHealthTick
                 })
+            }
+            Event::UsageTick => {
+                // A machine whose last reporting agent was removed stops
+                // contributing, rather than showing its last numbers forever.
+                let machines = self.usage_machines();
+                let before = self.usage_by_machine.len();
+                self.usage_by_machine.retain(|m, _| machines.contains(m));
+                if self.usage_by_machine.len() != before {
+                    self.usage = usage::merge(self.usage_by_machine.values().flatten().cloned());
+                }
+                Task::batch([
+                    self.read_usage(machines, false),
+                    Task::perform(tokio::time::sleep(usage::POLL_INTERVAL), |_| {
+                        Event::UsageTick
+                    }),
+                ])
+            }
+            Event::UsageAfterTurn(machines) => self.read_usage(machines, false),
+            Event::UsageRefresh => {
+                let machines = self.usage_machines();
+                self.read_usage(machines, true)
+            }
+            Event::UsageRead(machine, answer) => {
+                self.usage_pending = self.usage_pending.saturating_sub(1);
+                if let Some(reading) = answer {
+                    self.usage_own_status_line
+                        .insert(machine.clone(), reading.own_status_line);
+                    self.usage_by_machine.insert(machine, reading.accounts);
+                    self.usage = usage::merge(self.usage_by_machine.values().flatten().cloned());
+                    self.usage_read_at = Some(Instant::now());
+                }
+                Task::none()
+            }
+            Event::ToggleUsage => {
+                if self.usage_open {
+                    return self.update(Event::CloseUsage);
+                }
+                // Opening is the on-demand read: the card shows what was
+                // known and corrects itself when the machines answer.
+                self.usage_open = true;
+                let machines = self.usage_machines();
+                Task::batch([self.read_usage(machines, true), TerminalView::unfocus()])
+            }
+            Event::CloseUsage => {
+                self.usage_open = false;
+                self.focus_selected_terminal()
             }
             Event::SessionsTick => {
                 // Hosts with something a new session could belong to — one
@@ -6440,6 +6551,9 @@ impl App {
                         self.context_menu = None;
                         return self.focus_selected_terminal();
                     }
+                    if self.usage_open {
+                        return self.update(Event::CloseUsage);
+                    }
                     if self.settings_ui.is_some() {
                         self.settings_ui = None;
                         return Task::none();
@@ -6482,6 +6596,7 @@ impl App {
                     || self.update_card.is_some()
                     || self.confirm.is_some()
                     || self.context_menu.is_some()
+                    || self.usage_open
                 {
                     return Task::none();
                 }
@@ -6797,6 +6912,7 @@ impl App {
                     return raise;
                 }
                 self.context_menu = None;
+                self.usage_open = false;
                 self.settings_ui = None;
                 let project = self.projects[pidx].id;
                 let select = self.update(Event::SelectProcess { project, index });
@@ -7302,6 +7418,9 @@ impl App {
         if self.context_menu.is_some() {
             layers.push(self.view_context_menu());
         }
+        if self.usage_open {
+            layers.push(self.view_usage_card());
+        }
         if self.confirm.is_some() {
             layers.push(self.view_confirm());
         }
@@ -7321,6 +7440,218 @@ impl App {
         // identically and costs nothing, and it keeps the base at
         // `children[0]` whether or not a layer sits above it.
         iced::widget::Stack::with_children(layers).into()
+    }
+
+    /// Machines whose agents leave usage behind (`None` = this one): any
+    /// loaded project with a Claude or Codex agent row, running or not —
+    /// the limit is the account's, and "can I start one?" is a fair
+    /// question to ask the ring.
+    fn usage_machines(&self) -> BTreeSet<Option<String>> {
+        self.projects
+            .iter()
+            .filter(|p| matches!(p.phase, Phase::Ready))
+            .filter(|p| p.entries.iter().any(reports_usage))
+            .map(|p| p.location.host().map(String::from))
+            .collect()
+    }
+
+    /// May this project's Claude agents be started with TuxFlow's usage
+    /// status line? Only once the project's machine has answered that the
+    /// user has none of their own: Claude Code runs a single status line,
+    /// and an agent started before the first answer simply goes without
+    /// until its next start.
+    fn usage_line_for(&self, pidx: usize) -> bool {
+        let machine = self.projects[pidx].location.host().map(String::from);
+        self.usage_own_status_line.get(&machine) == Some(&false)
+    }
+
+    fn usage_ring_shown(&self) -> bool {
+        !self.usage.is_empty()
+            || self
+                .projects
+                .iter()
+                .any(|p| p.entries.iter().any(reports_usage))
+    }
+
+    /// Ask `machines` for their usage, each on a worker. Without `force`
+    /// a machine asked within `usage::MIN_GAP` is left alone.
+    fn read_usage(&mut self, machines: BTreeSet<Option<String>>, force: bool) -> Task<Event> {
+        let now = Instant::now();
+        let due: Vec<_> = machines
+            .into_iter()
+            .filter(|m| {
+                force
+                    || self
+                        .usage_asked
+                        .get(m)
+                        .is_none_or(|at| now.duration_since(*at) >= usage::MIN_GAP)
+            })
+            .collect();
+        let tasks: Vec<_> = due
+            .into_iter()
+            .map(|machine| {
+                self.usage_asked.insert(machine.clone(), now);
+                self.usage_pending += 1;
+                Task::perform(
+                    tokio::task::spawn_blocking({
+                        let machine = machine.clone();
+                        move || usage::read(machine.as_deref())
+                    }),
+                    move |joined| Event::UsageRead(machine, joined.ok().flatten()),
+                )
+            })
+            .collect();
+        Task::batch(tasks)
+    }
+
+    /// "Claude", or "Claude \u{b7} dev@example.com" once a second account of the
+    /// same provider makes the bare name ambiguous.
+    fn usage_account_name(&self, account: &AccountUsage) -> String {
+        let name = usage::provider_name(account.provider);
+        let shared = self
+            .usage
+            .iter()
+            .filter(|a| a.provider == account.provider)
+            .count()
+            > 1;
+        if !shared {
+            return name.to_string();
+        }
+        let which = account
+            .label
+            .as_deref()
+            .or(account.host.as_deref())
+            .unwrap_or("this machine");
+        format!("{name} \u{b7} {which}")
+    }
+
+    /// The usage card under the header ring: every account's two windows,
+    /// behind a click-away backdrop like the context menu's.
+    fn view_usage_card(&'_ self) -> Element<'_, Event> {
+        let now = unix_now();
+        let status = if self.usage_pending > 0 {
+            String::from("Reading\u{2026}")
+        } else {
+            match self.usage_read_at.map(|at| at.elapsed().as_secs()) {
+                Some(secs) if secs < 60 => String::from("Read just now"),
+                Some(secs) => format!("Read {} ago", usage::span(secs)),
+                None => String::new(),
+            }
+        };
+        let mut col = column![
+            row![
+                text("Agent usage").size(14).font(bold()).color(pal().text),
+                iced::widget::space::horizontal(),
+                text(status).size(11).color(pal().text_secondary),
+            ]
+            .align_y(iced::Alignment::Center)
+        ]
+        .spacing(12);
+
+        for account in &self.usage {
+            let mut block = column![
+                text(self.usage_account_name(account))
+                    .size(12.5)
+                    .font(bold())
+                    .color(pal().text)
+            ]
+            .spacing(7);
+            for (kind, window) in [
+                (usage::WindowKind::FiveHour, account.five_hour),
+                (usage::WindowKind::Week, account.week),
+            ] {
+                let Some(window) = window else { continue };
+                let used = window.used_at(now);
+                let resets = match window.resets_at {
+                    Some(at) if at > now => format!("resets in {}", usage::span(at - now)),
+                    _ => String::new(),
+                };
+                block = block.push(
+                    row![
+                        text(usage_window_name(kind))
+                            .size(12)
+                            .color(pal().text_secondary)
+                            .width(52),
+                        usage_bar(used),
+                        text(format!("{used:.0}%"))
+                            .size(12)
+                            .color(usage_color(used, pal().text))
+                            .width(34)
+                            .align_x(iced::Alignment::End),
+                        text(resets)
+                            .size(11)
+                            .color(pal().text_secondary)
+                            .width(Length::Fill)
+                            .align_x(iced::Alignment::End),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                );
+            }
+            col = col.push(block);
+        }
+
+        // A provider with an agent row here and no reading: say so, rather
+        // than leave its absence to be read as "no usage".
+        let read: BTreeSet<&str> = self
+            .usage
+            .iter()
+            .map(|a| usage::provider_name(a.provider))
+            .collect();
+        let silent: BTreeSet<&str> = self
+            .projects
+            .iter()
+            .flat_map(|p| &p.entries)
+            .filter(|e| reports_usage(e))
+            .map(|e| usage::provider_name(agents::AgentKind::from_command(&e.config.command)))
+            .filter(|name| !read.contains(name))
+            .collect();
+        for name in silent {
+            col = col.push(
+                text(format!("No reading from {name} yet."))
+                    .size(12)
+                    .color(pal().text_secondary),
+            );
+        }
+
+        col = col.push(
+            container(
+                button(text("Refresh").size(12))
+                    .padding([4, 10])
+                    .style(theme::menu_item(false))
+                    .on_press(Event::UsageRefresh),
+            )
+            .width(Length::Fill)
+            .align_x(iced::Alignment::End),
+        );
+
+        let card = container(col)
+            .width(USAGE_CARD_WIDTH)
+            .padding(14)
+            .style(theme::menu_card);
+        // Under the ring: below the header row, or beside the rail.
+        let (x, y) = if self.sidebar_visible {
+            (10.0, 44.0)
+        } else {
+            (SIDEBAR_RAIL + 6.0, 8.0)
+        };
+        let placed = container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding {
+                top: y,
+                left: x,
+                right: 0.0,
+                bottom: 0.0,
+            });
+        let backdrop = iced::widget::mouse_area(
+            container(column![])
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .on_press(Event::CloseUsage)
+        .on_right_press(Event::CloseUsage);
+        iced::widget::stack![backdrop, placed].into()
     }
 
     /// The GTK sidebar popovers, rebuilt: a click-away backdrop plus an
@@ -7959,7 +8290,7 @@ impl App {
         } else {
             toggle.into()
         };
-        let buttons: [Element<'_, Event>; 4] = [
+        let mut buttons: Vec<Element<'_, Event>> = vec![
             toggle,
             btn(
                 ICON_FIND,
@@ -7983,7 +8314,39 @@ impl App {
             )
             .into(),
         ];
+        // The usage ring: the account nearest a limit, on the far side of
+        // the cluster. Present from the first reporting agent on, read or
+        // not, so it does not pop in under the pointer later.
+        let ring = self.usage_ring_shown().then(|| {
+            let now = unix_now();
+            let nearest = usage::nearest_limit(&self.usage, now);
+            let tip = match nearest {
+                Some((account, kind, used)) => format!(
+                    "{} \u{b7} {} {used:.0}%",
+                    self.usage_account_name(account),
+                    usage_window_name(kind).to_lowercase(),
+                ),
+                None => String::from("Agent Usage"),
+            };
+            let used = nearest.map(|(_, _, used)| used);
+            iced::widget::tooltip(
+                button(usage_ring::ring(
+                    used.map(|u| u / 100.0),
+                    used.map_or(pal().text, |u| usage_color(u, pal().text)),
+                    theme::alpha(pal().wash, 0.22),
+                ))
+                .padding(7)
+                .style(theme::toolbar_icon(self.usage_open))
+                .on_press(Event::ToggleUsage),
+                text(tip).size(11),
+                position,
+            )
+            .gap(4)
+            .padding(7)
+            .style(theme::tooltip)
+        });
         if vertical {
+            buttons.extend(ring.map(Element::from));
             let mut col = column![].spacing(2).align_x(iced::Alignment::Center);
             for b in buttons {
                 col = col.push(b);
@@ -7993,6 +8356,9 @@ impl App {
             let mut r = row![].spacing(4).align_y(iced::Alignment::Center);
             for b in buttons {
                 r = r.push(b);
+            }
+            if let Some(ring) = ring {
+                r = r.push(iced::widget::space::horizontal()).push(ring);
             }
             r.into()
         }
@@ -10199,10 +10565,12 @@ impl App {
                 continue;
             }
             let mcp_socket = self.mcp_socket_for(pidx);
+            let usage_line = self.usage_line_for(pidx);
             let project = &self.projects[pidx];
             let fingerprint = processes::launch_fingerprint(
                 &project.name,
                 mcp_socket.as_deref(),
+                usage_line,
                 project.entries.iter().map(|e| &e.config),
             );
             if fingerprint == project.launch_fingerprint {
@@ -10213,7 +10581,12 @@ impl App {
                 .entries
                 .iter()
                 .filter_map(|e| {
-                    processes::launch_entry(&project.location, &e.config, mcp_socket.as_deref())
+                    processes::launch_entry(
+                        &project.location,
+                        &e.config,
+                        mcp_socket.as_deref(),
+                        usage_line,
+                    )
                 })
                 .collect();
             let script = remote::launch::publish_script(
@@ -10751,6 +11124,59 @@ fn visible_text(term: &iced_term::Terminal) -> String {
         .map(|l| l.trim_end())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Does this row's agent leave usage numbers on its machine?
+fn reports_usage(entry: &ProcessEntry) -> bool {
+    entry.config.category == ProcessCategory::Agent
+        && usage::reports_usage(agents::AgentKind::from_command(&entry.config.command))
+}
+
+fn usage_window_name(kind: usage::WindowKind) -> &'static str {
+    match kind {
+        usage::WindowKind::FiveHour => "5 hours",
+        usage::WindowKind::Week => "Week",
+    }
+}
+
+/// A used share's colour: `calm` until it nears the limit, then the
+/// restarting amber, then crashed red — the sidebar's own "attention" and
+/// "trouble" hues, both with light-scheme twins.
+fn usage_color(used: f32, calm: iced::Color) -> iced::Color {
+    if used >= usage::CRIT_PERCENT {
+        CRASHED
+    } else if used >= usage::WARN_PERCENT {
+        pal().restarting
+    } else {
+        calm
+    }
+}
+
+/// One window's bar in the usage card.
+fn usage_bar<'a>(used: f32) -> Element<'a, Event> {
+    const WIDTH: f32 = 84.0;
+    const HEIGHT: f32 = 5.0;
+    let pill = |color: iced::Color| {
+        move |_: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(color)),
+            border: iced::Border {
+                radius: (HEIGHT / 2.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    };
+    let fill = usage_color(used, pal().text_secondary);
+    container(
+        container(column![])
+            .width(WIDTH * (used / 100.0).clamp(0.0, 1.0))
+            .height(HEIGHT)
+            .style(pill(fill)),
+    )
+    .width(WIDTH)
+    .height(HEIGHT)
+    .style(pill(theme::alpha(pal().wash, 0.14)))
+    .into()
 }
 
 fn bold() -> iced::Font {

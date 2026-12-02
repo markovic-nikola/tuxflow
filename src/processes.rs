@@ -503,6 +503,19 @@ pub fn spawn_env(
     env
 }
 
+/// What a run executes: the command, with TuxFlow's usage status line
+/// passed along when this is an agent and the caller says the machine has
+/// no status line of the user's own (`usage_line`; core
+/// `usage::with_status_line` leaves anything but Claude Code alone).
+/// Shared by spawns and the host's launch lists, like [`spawn_env`].
+fn agent_command(config: &ProcessConfig, command: &str, usage_line: bool) -> String {
+    if usage_line && config.category == ProcessCategory::Agent {
+        tuxflow_core::util::usage::with_status_line(command)
+    } else {
+        command.to_string()
+    }
+}
+
 /// Where on the host a remote run starts, and what it runs. A plain
 /// terminal on a remote project is a login shell on the host, inside tmux
 /// like everything else.
@@ -532,12 +545,14 @@ pub fn launch_entry(
     location: &ProjectLocation,
     config: &ProcessConfig,
     mcp_socket: Option<&str>,
+    usage_line: bool,
 ) -> Option<remote::launch::LaunchEntry> {
     if !location.is_remote() || config.category == ProcessCategory::SSH {
         return None;
     }
     let env = spawn_env(location, config, mcp_socket);
-    let (remote_dir, command) = remote_dir_and_command(location, config, &config.command);
+    let run = agent_command(config, &config.command, usage_line);
+    let (remote_dir, command) = remote_dir_and_command(location, config, &run);
     let session = remote::remote_session_name(&location.key(), &config.name);
     let script = remote::remote_launch_script(&remote_dir, &env, &command, None, &session, false);
     // The same launch around the agent's resume commands, for the picker's
@@ -548,6 +563,7 @@ pub fn launch_entry(
             return None;
         }
         let command = agents::resume_command(&config.command, how)?;
+        let command = agent_command(config, &command, usage_line);
         Some(remote::remote_launch_script(
             &remote_dir,
             &env,
@@ -591,12 +607,14 @@ pub fn configured_label(config: &ProcessConfig) -> &str {
 pub fn launch_fingerprint<'a>(
     project_name: &str,
     mcp_socket: Option<&str>,
+    usage_line: bool,
     configs: impl Iterator<Item = &'a ProcessConfig>,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     project_name.hash(&mut h);
     mcp_socket.hash(&mut h);
+    usage_line.hash(&mut h);
     for c in configs {
         c.name.hash(&mut h);
         configured_label(c).hash(&mut h);
@@ -619,6 +637,7 @@ pub fn spawn_settings(
     scrollback: usize,
     palette: iced_term::ColorPalette,
     mcp_socket: Option<&str>,
+    usage_line: bool,
 ) -> iced_term::settings::Settings {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
     let config_env = spawn_env(location, &entry.config, mcp_socket);
@@ -627,6 +646,7 @@ pub fn spawn_settings(
         .take()
         .unwrap_or_else(|| entry.config.command.clone());
     let config = &entry.config;
+    let run_command = agent_command(config, &run_command, usage_line);
 
     let (args, working_directory, env) = match location {
         ProjectLocation::Ssh { host, .. } if config.category != ProcessCategory::SSH => {
@@ -816,7 +836,7 @@ mod tests {
     fn launch_entry_starts_what_a_spawn_would() {
         let (location, config) = remote_agent();
         let socket = "/home/me/.cache/tuxflow/mcp-app.sock";
-        let launch = launch_entry(&location, &config, Some(socket)).unwrap();
+        let launch = launch_entry(&location, &config, Some(socket), true).unwrap();
 
         let mut entry = ProcessEntry::new(config.clone());
         let settings = spawn_settings(
@@ -826,6 +846,7 @@ mod tests {
             1000,
             iced_term::ColorPalette::default(),
             Some(socket),
+            true,
         );
         assert_eq!(Some(&launch.session), entry.remote_session.as_ref());
         let spawned = &settings.backend.args[2];
@@ -861,10 +882,10 @@ mod tests {
     fn only_remote_non_ssh_processes_are_startable_from_the_host() {
         let (_, mut config) = remote_agent();
         let local = ProjectLocation::parse("/srv/app");
-        assert!(launch_entry(&local, &config, None).is_none());
+        assert!(launch_entry(&local, &config, None, false).is_none());
         config.category = ProcessCategory::SSH;
         let remote = ProjectLocation::parse("ssh://box/srv/app");
-        assert!(launch_entry(&remote, &config, None).is_none());
+        assert!(launch_entry(&remote, &config, None, false).is_none());
     }
 
     #[test]
@@ -903,24 +924,35 @@ mod tests {
     #[test]
     fn launch_fingerprint_ignores_status_but_not_identity() {
         let (_, config) = remote_agent();
-        let base = launch_fingerprint("app", None, [&config].into_iter());
-        assert_eq!(base, launch_fingerprint("app", None, [&config].into_iter()));
+        let base = launch_fingerprint("app", None, false, [&config].into_iter());
+        assert_eq!(
+            base,
+            launch_fingerprint("app", None, false, [&config].into_iter())
+        );
         let mut renamed = config.clone();
         renamed.name = "claude-2".into();
         assert_ne!(
             base,
-            launch_fingerprint("app", None, [&renamed].into_iter())
+            launch_fingerprint("app", None, false, [&renamed].into_iter())
         );
         let mut env = config.clone();
         env.env.insert("X".into(), "1".into());
-        assert_ne!(base, launch_fingerprint("app", None, [&env].into_iter()));
         assert_ne!(
             base,
-            launch_fingerprint("app", Some("/s"), [&config].into_iter())
+            launch_fingerprint("app", None, false, [&env].into_iter())
         );
         assert_ne!(
             base,
-            launch_fingerprint("app 2", None, [&config].into_iter())
+            launch_fingerprint("app", Some("/s"), false, [&config].into_iter())
+        );
+        assert_ne!(
+            base,
+            launch_fingerprint("app 2", None, false, [&config].into_iter())
+        );
+        // The usage status line changes what the files run.
+        assert_ne!(
+            base,
+            launch_fingerprint("app", None, true, [&config].into_iter())
         );
     }
 

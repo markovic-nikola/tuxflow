@@ -8,4 +8,5 @@ pub mod port_detector;
 pub mod sounds;
 pub mod terminal_app;
 pub mod update;
+pub mod usage;
 pub mod watch;

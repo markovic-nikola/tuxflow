@@ -308,7 +308,8 @@ fn main() -> iced::Result {
     // Options are answered before that: every argument is otherwise a
     // project, so `tuxflow --version` used to hand the running window a
     // project called "--version" and save it into projects.toml.
-    for arg in std::env::args().skip(1).filter(|a| a.starts_with('-')) {
+    // The first option decides; the rest are not read.
+    if let Some(arg) = std::env::args().skip(1).find(|a| a.starts_with('-')) {
         match arg.as_str() {
             "-V" | "--version" => println!("tuxflow {}", env!("CARGO_PKG_VERSION")),
             "-h" | "--help" => println!(
@@ -332,6 +333,8 @@ fn main() -> iced::Result {
     // every installed font is what a first launch after boot waits on,
     // and this makes that scan cheap from a cold cache.
     fonts::warm_page_cache();
+    // What Settings' font pickers list, ready before the first open.
+    fonts::preload_families();
     // VTE set TERM for its children silently; on this stack it is the
     // embedder's job (spike finding — top/less break without it).
     alacritty_terminal::tty::setup_env();

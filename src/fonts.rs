@@ -135,14 +135,22 @@ pub fn warm_page_cache() {
             }
         }
     }
+    in_parallel(&files, |path| {
+        let _ = parse_without_readahead(path);
+    });
+}
+
+/// Run `work` over `items` on up to `WARM_THREADS` threads, returning
+/// when all are done.
+fn in_parallel<T: Sync>(items: &[T], work: impl Fn(&T) + Sync) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for _ in 0..WARM_THREADS.min(files.len()) {
+        for _ in 0..WARM_THREADS.min(items.len()) {
             scope.spawn(|| {
-                while let Some(path) =
-                    files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                while let Some(item) =
+                    items.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 {
-                    let _ = parse_without_readahead(path);
+                    work(item);
                 }
             });
         }
@@ -152,17 +160,23 @@ pub fn warm_page_cache() {
 /// fontdb's own parse of one file, for the page faults alone: the
 /// database is thrown away.
 fn parse_without_readahead(path: &Path) -> std::io::Result<()> {
-    let file = std::fs::File::open(path)?;
-    // SAFETY: the mapping is read-only and private to this call. A font
-    // file rewritten underneath it could fault, which is the risk fontdb's
-    // own mapping of the same file takes a moment later.
-    let map = unsafe { memmap2::Mmap::map(&file)? };
-    map.advise(memmap2::Advice::Random)?;
+    let map = map_without_readahead(path)?;
     fontdb::Database::new().load_font_source(fontdb::Source::SharedFile(
         path.to_path_buf(),
         std::sync::Arc::new(map),
     ));
     Ok(())
+}
+
+/// Map a font file so that a fault reads the page touched and no more.
+fn map_without_readahead(path: &Path) -> std::io::Result<memmap2::Mmap> {
+    let file = std::fs::File::open(path)?;
+    // SAFETY: the mapping is read-only and private to the caller. A font
+    // file rewritten underneath it could fault, which is the risk fontdb's
+    // own mapping of the same file takes too.
+    let map = unsafe { memmap2::Mmap::map(&file)? };
+    map.advise(memmap2::Advice::Random)?;
+    Ok(map)
 }
 
 /// The extensions fontdb loads from a font directory.
@@ -186,29 +200,82 @@ struct Family {
 
 /// Every installed family. Read once: the database is filled at startup
 /// and never rescanned, so a font installed later shows after a restart.
+///
+/// The Latin check opens one file per family, some 300 here. Done through
+/// the database (`with_face_data`) on Settings' first open, that was the
+/// cold-cache trap `warm_page_cache` describes all over again — the
+/// character map is not among the pages the startup parse touches — and
+/// the window froze for 2.6 s on the first open after a boot, longer on a
+/// busy disk (2026-12-02). So the files are mapped here with readahead
+/// off, in parallel, and the font system's lock is held only to copy the
+/// face list: `preload_families` runs this beside the window's first
+/// frames, which must not wait on it.
 fn installed() -> &'static [Family] {
     static INSTALLED: OnceLock<Vec<Family>> = OnceLock::new();
     INSTALLED.get_or_init(|| {
-        let mut system = font_system().write().expect("font system lock");
-        let db = system.raw().db();
-        let mut families: BTreeMap<&str, Family> = BTreeMap::new();
-        for face in db.faces() {
-            let Some((name, _)) = face.families.first() else {
-                continue;
-            };
-            families
-                .entry(name)
-                .and_modify(|family| family.monospaced |= face.monospaced)
-                // One face speaks for the family's alphabet: weights and
-                // styles share a character set, and each check maps a file.
-                .or_insert_with(|| Family {
-                    name: name.clone(),
-                    monospaced: face.monospaced,
-                    latin: db.with_face_data(face.id, covers_latin).unwrap_or(false),
-                });
+        // Per family: its fixed-pitch flag on any face, and the one face
+        // that speaks for its alphabet — weights and styles share a
+        // character set.
+        let mut families: BTreeMap<String, (bool, fontdb::Source, u32)> = BTreeMap::new();
+        {
+            let mut system = font_system().write().expect("font system lock");
+            for face in system.raw().db().faces() {
+                let Some((name, _)) = face.families.first() else {
+                    continue;
+                };
+                match families.get_mut(name) {
+                    Some((monospaced, ..)) => *monospaced |= face.monospaced,
+                    None => {
+                        families.insert(
+                            name.clone(),
+                            (face.monospaced, face.source.clone(), face.index),
+                        );
+                    }
+                }
+            }
         }
-        families.into_values().collect()
+        let families: Vec<_> = families.into_iter().collect();
+        let latin: Vec<_> = families
+            .iter()
+            .map(|_| std::sync::atomic::AtomicBool::new(false))
+            .collect();
+        let indices: Vec<usize> = (0..families.len()).collect();
+        in_parallel(&indices, |&i| {
+            let (_, (_, source, index)) = &families[i];
+            latin[i].store(
+                source_covers_latin(source, *index),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        });
+        families
+            .into_iter()
+            .zip(latin)
+            .map(|((name, (monospaced, ..)), latin)| Family {
+                name,
+                monospaced,
+                latin: latin.into_inner(),
+            })
+            .collect()
     })
+}
+
+/// Build the family list in the background, so Settings opens on a list
+/// that is already there. An open that comes first waits for the rest.
+pub fn preload_families() {
+    std::thread::spawn(|| {
+        installed();
+    });
+}
+
+fn source_covers_latin(source: &fontdb::Source, index: u32) -> bool {
+    match source {
+        fontdb::Source::Binary(data) | fontdb::Source::SharedFile(_, data) => {
+            covers_latin((**data).as_ref(), index)
+        }
+        fontdb::Source::File(path) => {
+            map_without_readahead(path).is_ok_and(|map| covers_latin(&map, index))
+        }
+    }
 }
 
 fn covers_latin(data: &[u8], index: u32) -> bool {

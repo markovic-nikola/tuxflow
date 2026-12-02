@@ -432,12 +432,12 @@ pub fn merge(readings: impl IntoIterator<Item = AccountUsage>) -> Vec<AccountUsa
 
 /// The account nearest a limit at `now`, with the window that puts it
 /// there: what the header ring draws. `None` while nothing has been read.
-pub fn nearest_limit(
-    accounts: &[AccountUsage],
+pub fn nearest_limit<'a>(
+    accounts: impl IntoIterator<Item = &'a AccountUsage>,
     now: u64,
-) -> Option<(&AccountUsage, WindowKind, f32)> {
+) -> Option<(&'a AccountUsage, WindowKind, f32)> {
     accounts
-        .iter()
+        .into_iter()
         .filter_map(|a| a.tightest(now).map(|(kind, used)| (a, kind, used)))
         .max_by(|a, b| a.2.total_cmp(&b.2))
 }
@@ -531,7 +531,7 @@ mod tests {
         accounts[1].week.as_mut().unwrap().used_percent = 84.0;
         let (who, kind, _) = nearest_limit(&accounts, now).unwrap();
         assert_eq!((who.provider, kind), (AgentKind::Codex, WindowKind::Week));
-        assert!(nearest_limit(&[], now).is_none());
+        assert!(nearest_limit(std::iter::empty(), now).is_none());
     }
 
     #[test]

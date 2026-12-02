@@ -132,7 +132,7 @@ const SIDEBAR_RAIL: f32 = 38.0;
 /// The first usage read: late enough for the startup probes to have
 /// delivered the remote projects whose machines it asks.
 const USAGE_FIRST_READ: Duration = Duration::from_secs(8);
-const USAGE_CARD_WIDTH: f32 = 320.0;
+const USAGE_CARD_WIDTH: f32 = 380.0;
 
 /// The sidebar's category sections, in the order they are drawn. This is
 /// the single source for both the render loop and [`App::switch_targets`],
@@ -7465,6 +7465,29 @@ impl App {
         self.usage_own_status_line.get(&machine) == Some(&false)
     }
 
+    /// The accounts worth drawing: those of a provider with an agent
+    /// RUNNING somewhere. A machine keeps a CLI's numbers long after its
+    /// last use, and a provider nobody has open is noise in the card and
+    /// must never be what the ring shows.
+    fn usage_shown(&self) -> impl Iterator<Item = &AccountUsage> {
+        let running = self.usage_running_kinds();
+        self.usage
+            .iter()
+            .filter(move |a| running.contains(&a.provider))
+    }
+
+    /// Providers with a reporting agent running, in any project.
+    fn usage_running_kinds(&self) -> Vec<agents::AgentKind> {
+        let mut kinds = Vec::new();
+        for entry in self.projects.iter().flat_map(|p| &p.entries) {
+            let kind = agents::AgentKind::from_command(&entry.config.command);
+            if entry.is_running() && reports_usage(entry) && !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds
+    }
+
     fn usage_ring_shown(&self) -> bool {
         !self.usage.is_empty()
             || self
@@ -7509,8 +7532,7 @@ impl App {
     fn usage_account_name(&self, account: &AccountUsage) -> String {
         let name = usage::provider_name(account.provider);
         let shared = self
-            .usage
-            .iter()
+            .usage_shown()
             .filter(|a| a.provider == account.provider)
             .count()
             > 1;
@@ -7540,22 +7562,22 @@ impl App {
         };
         let mut col = column![
             row![
-                text("Agent usage").size(14).font(bold()).color(pal().text),
+                text("Agent usage").size(15).font(bold()).color(pal().text),
                 iced::widget::space::horizontal(),
-                text(status).size(11).color(pal().text_secondary),
+                text(status).size(12.5).color(pal().text_secondary),
             ]
             .align_y(iced::Alignment::Center)
         ]
-        .spacing(12);
+        .spacing(14);
 
-        for account in &self.usage {
+        for account in self.usage_shown() {
             let mut block = column![
                 text(self.usage_account_name(account))
-                    .size(12.5)
+                    .size(14)
                     .font(bold())
                     .color(pal().text)
             ]
-            .spacing(7);
+            .spacing(8);
             for (kind, window) in [
                 (usage::WindowKind::FiveHour, account.five_hour),
                 (usage::WindowKind::Week, account.week),
@@ -7569,18 +7591,19 @@ impl App {
                 block = block.push(
                     row![
                         text(usage_window_name(kind))
-                            .size(12)
+                            .size(13)
                             .color(pal().text_secondary)
-                            .width(52),
+                            .width(58),
                         usage_bar(used),
                         text(format!("{used:.0}%"))
-                            .size(12)
+                            .size(13)
                             .color(usage_color(used, pal().text))
-                            .width(34)
+                            .width(40)
                             .align_x(iced::Alignment::End),
                         text(resets)
-                            .size(11)
+                            .size(12.5)
                             .color(pal().text_secondary)
+                            .wrapping(iced::widget::text::Wrapping::None)
                             .width(Length::Fill)
                             .align_x(iced::Alignment::End),
                     ]
@@ -7593,30 +7616,22 @@ impl App {
 
         // A provider with an agent row here and no reading: say so, rather
         // than leave its absence to be read as "no usage".
-        let read: BTreeSet<&str> = self
-            .usage
-            .iter()
-            .map(|a| usage::provider_name(a.provider))
-            .collect();
-        let silent: BTreeSet<&str> = self
-            .projects
-            .iter()
-            .flat_map(|p| &p.entries)
-            .filter(|e| reports_usage(e))
-            .map(|e| usage::provider_name(agents::AgentKind::from_command(&e.config.command)))
-            .filter(|name| !read.contains(name))
-            .collect();
-        for name in silent {
-            col = col.push(
-                text(format!("No reading from {name} yet."))
-                    .size(12)
-                    .color(pal().text_secondary),
-            );
+        let running = self.usage_running_kinds();
+        let read: Vec<_> = self.usage_shown().map(|a| a.provider).collect();
+        let note = |line: String| text(line).size(13).color(pal().text_secondary);
+        if running.is_empty() {
+            col = col.push(note("No Claude or Codex agent is running.".into()));
+        }
+        for kind in running.into_iter().filter(|k| !read.contains(k)) {
+            col = col.push(note(format!(
+                "No reading from {} yet.",
+                usage::provider_name(kind)
+            )));
         }
 
         col = col.push(
             container(
-                button(text("Refresh").size(12))
+                button(text("Refresh").size(13))
                     .padding([4, 10])
                     .style(theme::menu_item(false))
                     .on_press(Event::UsageRefresh),
@@ -8319,7 +8334,7 @@ impl App {
         // not, so it does not pop in under the pointer later.
         let ring = self.usage_ring_shown().then(|| {
             let now = unix_now();
-            let nearest = usage::nearest_limit(&self.usage, now);
+            let nearest = usage::nearest_limit(self.usage_shown(), now);
             let tip = match nearest {
                 Some((account, kind, used)) => format!(
                     "{} \u{b7} {} {used:.0}%",
@@ -11154,8 +11169,8 @@ fn usage_color(used: f32, calm: iced::Color) -> iced::Color {
 
 /// One window's bar in the usage card.
 fn usage_bar<'a>(used: f32) -> Element<'a, Event> {
-    const WIDTH: f32 = 84.0;
-    const HEIGHT: f32 = 5.0;
+    const WIDTH: f32 = 96.0;
+    const HEIGHT: f32 = 6.0;
     let pill = |color: iced::Color| {
         move |_: &iced::Theme| container::Style {
             background: Some(iced::Background::Color(color)),

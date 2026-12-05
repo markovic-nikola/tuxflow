@@ -506,8 +506,14 @@ marks something VTE gives TuxFlow that stock iced_term does not.
     lookup in `view.rs`). Upstream carried `ColorPalette::bright_foreground`
     but nothing ever asked for it, so bold differed from regular text by
     weight alone — unreadable as a difference in a scheme whose body text
-    is a saturated green. A cell flagged BOLD (or DIM_BOLD, dimmed
-    afterwards as before) whose colour is the DEFAULT foreground now
+    is a saturated green. A cell flagged BOLD (dimmed afterwards
+    when it is DIM as well) whose colour is the DEFAULT foreground now
     resolves `NamedColor::BrightForeground`, which falls back to the
     foreground when the palette names none: schemes without one draw as
     they did. Explicitly coloured bold text is untouched.
+36. **Bold is no longer dimmed** (the dim test in `view.rs`). Upstream
+    dimmed a cell when its flags `intersects(DIM | DIM_BOLD)`; `DIM_BOLD`
+    is the two bits together, so the mask included BOLD and every plain
+    bold cell was drawn at 0.7 alpha — a heading came out FAINTER than the
+    body text around it (measured off a screenshot: bold `#BBBAB7` beside
+    body `#DEDCD1`). The test is `contains(DIM)`.

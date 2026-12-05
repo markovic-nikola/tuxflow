@@ -314,6 +314,24 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
             "#5B6078", "#F2A7B2", "#BDE3B0", "#F4E3C1", "#ADC5F7", "#F493DA", "#A5DED6", "#A5ADCB",
         ],
     },
+    // Warm charcoal and off-white with the muted hues an AI coding CLI
+    // paints its own UI in (periwinkle, teal), each softened so nothing
+    // glares on a long session. Its clay orange is the cursor,
+    // bold text (the one seat that reaches an agent's own output) and the
+    // YELLOW slot, the only one a 16-colour palette has for it; bright
+    // yellow stays an amber so the two can still be told apart.
+    TerminalTheme {
+        name: "clay",
+        label: "Clay",
+        foreground: "#DEDCD1",
+        background: "#262624",
+        cursor: "#D97757",
+        bold: Some("#D97757"),
+        palette: [
+            "#3A3936", "#E07A82", "#6FBF7F", "#D97757", "#9AA5F0", "#B596F0", "#5FA89D", "#C2C0B6",
+            "#87867F", "#F29BA2", "#8FD19B", "#E5B567", "#B1B9F9", "#CBB3FA", "#7FC4B8", "#FAF9F5",
+        ],
+    },
     TerminalTheme {
         name: "dracula",
         label: "Dracula",

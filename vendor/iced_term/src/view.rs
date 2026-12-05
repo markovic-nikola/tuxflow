@@ -785,9 +785,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     // itself when the scheme names none).
                     let bold_default = indexed.fg
                         == ansi::Color::Named(NamedColor::Foreground)
-                        && indexed.cell.flags.intersects(
-                            cell::Flags::BOLD | cell::Flags::DIM_BOLD,
-                        );
+                        && indexed.cell.flags.contains(cell::Flags::BOLD);
                     let mut fg = self.term.theme.get_color(if bold_default {
                         ansi::Color::Named(NamedColor::BrightForeground)
                     } else {
@@ -814,11 +812,10 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     }
 
                     // Handle dim, inverse, and selected text
-                    if indexed
-                        .cell
-                        .flags
-                        .intersects(cell::Flags::DIM | cell::Flags::DIM_BOLD)
-                    {
+                    // Patch 36: DIM alone. Upstream asked `intersects(DIM |
+                    // DIM_BOLD)`, and DIM_BOLD carries the BOLD bit, so
+                    // every plain bold cell was dimmed too.
+                    if indexed.cell.flags.contains(cell::Flags::DIM) {
                         fg.a *= 0.7;
                     }
                     if indexed.cell.flags.contains(cell::Flags::INVERSE)

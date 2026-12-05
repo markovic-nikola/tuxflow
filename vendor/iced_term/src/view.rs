@@ -780,7 +780,19 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     let zerowidth = indexed.cell.zerowidth();
 
                     // Resolve colors for this cell
-                    let mut fg = self.term.theme.get_color(indexed.fg);
+                    // Patch 35: bold text in the DEFAULT foreground takes
+                    // the palette's `bright_foreground` (the foreground
+                    // itself when the scheme names none).
+                    let bold_default = indexed.fg
+                        == ansi::Color::Named(NamedColor::Foreground)
+                        && indexed.cell.flags.intersects(
+                            cell::Flags::BOLD | cell::Flags::DIM_BOLD,
+                        );
+                    let mut fg = self.term.theme.get_color(if bold_default {
+                        ansi::Color::Named(NamedColor::BrightForeground)
+                    } else {
+                        indexed.fg
+                    });
                     let mut bg = self.term.theme.get_color(indexed.bg);
 
                     // If the new line was detected,

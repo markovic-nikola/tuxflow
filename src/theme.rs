@@ -305,6 +305,7 @@ pub fn terminal_palette(name: &str) -> iced_term::ColorPalette {
     iced_term::ColorPalette {
         foreground: t.foreground.to_string(),
         background: t.background.to_string(),
+        bright_foreground: t.bold.map(str::to_string),
         black: p(0),
         red: p(1),
         green: p(2),

@@ -219,6 +219,10 @@ pub struct TerminalTheme {
     pub foreground: &'static str,
     pub background: &'static str,
     pub cursor: &'static str,
+    /// Colour of BOLD text in the default foreground, for schemes whose
+    /// body text is a saturated hue: weight alone does not set a heading
+    /// apart there. `None` draws bold in `foreground`.
+    pub bold: Option<&'static str>,
     /// The 16 ANSI colors, normal 0-7 then bright 8-15.
     pub palette: [&'static str; 16],
 }
@@ -231,6 +235,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#CDD6F4",
         background: "#1E1E2E",
         cursor: "#F5E0DC",
+        bold: None,
         palette: [
             "#45475A", "#F38BA8", "#A6E3A1", "#F9E2AF", "#89B4FA", "#F5C2E7", "#94E2D5", "#BAC2DE",
             "#585B70", "#F38BA8", "#A6E3A1", "#F9E2AF", "#89B4FA", "#F5C2E7", "#94E2D5", "#A6ADC8",
@@ -243,6 +248,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#FFFFFF",
         background: "#1C1C1F",
         cursor: "#FFFFFF",
+        bold: None,
         palette: [
             "#241F31", "#C01C28", "#2EC27E", "#F5C211", "#1E78E4", "#9841BB", "#0AB9DC", "#C0BFBC",
             "#5E5C64", "#ED333B", "#57E389", "#F8E45C", "#51A1FF", "#C061CB", "#4FD2FD", "#F6F5F4",
@@ -254,6 +260,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#BFBDB6",
         background: "#0B0E14",
         cursor: "#E6B450",
+        bold: None,
         palette: [
             "#11151C", "#EA6C73", "#7FD962", "#F9AF4F", "#53BDFA", "#CDA1FA", "#90E1C6", "#C7C7C7",
             "#686868", "#F07178", "#AAD94C", "#FFB454", "#59C2FF", "#D2A6FF", "#95E6CB", "#FFFFFF",
@@ -265,6 +272,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#CCCAC2",
         background: "#1F2430",
         cursor: "#FFCC66",
+        bold: None,
         palette: [
             "#171B24", "#ED8274", "#87D96C", "#FACC6E", "#6DCBFA", "#DABAFA", "#90E1C6", "#C7C7C7",
             "#686868", "#F28779", "#D5FF80", "#FFD173", "#73D0FF", "#DFBFFF", "#95E6CB", "#FFFFFF",
@@ -276,6 +284,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#F2F4F8",
         background: "#161616",
         cursor: "#F2F4F8",
+        bold: None,
         palette: [
             "#282828", "#EE5396", "#25BE6A", "#08BDBA", "#78A9FF", "#BE95FF", "#33B1FF", "#DFDFE0",
             "#484848", "#F16DA6", "#46C880", "#2DC7C4", "#8CB6FF", "#C8A5FF", "#52BDFF", "#E4E4E5",
@@ -287,6 +296,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#C6D0F5",
         background: "#303446",
         cursor: "#F2D5CF",
+        bold: None,
         palette: [
             "#51576D", "#E78284", "#A6D189", "#E5C890", "#8CAAEE", "#F4B8E4", "#81C8BE", "#B5BFE2",
             "#626880", "#EDA0A2", "#B9DBA2", "#ECD7AE", "#ADC2F3", "#F38ED8", "#98D2CA", "#A5ADCE",
@@ -298,6 +308,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#CAD3F5",
         background: "#24273A",
         cursor: "#F4DBD6",
+        bold: None,
         palette: [
             "#494D64", "#ED8796", "#A6DA95", "#EED49F", "#8AADF4", "#F5BDE6", "#8BD5CA", "#B8C0E0",
             "#5B6078", "#F2A7B2", "#BDE3B0", "#F4E3C1", "#ADC5F7", "#F493DA", "#A5DED6", "#A5ADCB",
@@ -309,9 +320,40 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#F8F8F2",
         background: "#282A36",
         cursor: "#F8F8F2",
+        bold: None,
         palette: [
             "#21222C", "#FF5555", "#50FA7B", "#F1FA8C", "#BD93F9", "#FF79C6", "#8BE9FD", "#F8F8F2",
             "#6272A4", "#FF6E6E", "#69FF94", "#FFFFA5", "#D6ACFF", "#FF92DF", "#A4FFFF", "#FFFFFF",
+        ],
+    },
+    // The green-on-navy look of a popular SSH client. "Classic" is the
+    // palette as published in github.com/fat0troll/terminalus (no bright
+    // black there, so the cursor grey stands in): its blue is under 2:1 on
+    // the background, and yellow, magenta and cyan are white, coral and
+    // blue. The plain entry keeps the look with eight hues of its own.
+    // Body text is green in both, so bold gets a near-white of its own.
+    TerminalTheme {
+        name: "emerald-night",
+        label: "Emerald Night",
+        foreground: "#19C560",
+        background: "#10121F",
+        cursor: "#7C8F97",
+        bold: Some("#D6FBE4"),
+        palette: [
+            "#26283A", "#EC3640", "#19C560", "#F2C55C", "#1E7AF4", "#C678F0", "#35C4DC", "#CBD5D9",
+            "#7C8F97", "#FC5A62", "#4ADE80", "#FFD97A", "#5AA2F7", "#D79BF7", "#62D8EA", "#FFFFFF",
+        ],
+    },
+    TerminalTheme {
+        name: "emerald-night-classic",
+        label: "Emerald Night Classic",
+        foreground: "#19C560",
+        background: "#10121F",
+        cursor: "#7C8F97",
+        bold: Some("#D6FBE4"),
+        palette: [
+            "#10121F", "#EC3640", "#19C560", "#E0E6E9", "#084179", "#FC5A62", "#1E7AF4", "#CBD5D9",
+            "#7C8F97", "#EC464F", "#19C560", "#FFFFFF", "#1657A5", "#FC5A62", "#378DF3", "#FFFFFF",
         ],
     },
     TerminalTheme {
@@ -320,6 +362,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#D3C6AA",
         background: "#2D353B",
         cursor: "#D3C6AA",
+        bold: None,
         palette: [
             "#475258", "#E67E80", "#A7C080", "#DBBC7F", "#7FBBB3", "#D699B6", "#83C092", "#D3C6AA",
             "#475258", "#E67E80", "#A7C080", "#DBBC7F", "#7FBBB3", "#D699B6", "#83C092", "#D3C6AA",
@@ -331,6 +374,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#CECDC3",
         background: "#100F0F",
         cursor: "#CECDC3",
+        bold: None,
         palette: [
             "#100F0F", "#D14D41", "#879A39", "#D0A215", "#4385BE", "#CE5D97", "#3AA99F", "#878580",
             "#575653", "#AF3029", "#66800B", "#AD8301", "#205EA6", "#A02F6F", "#24837B", "#CECDC3",
@@ -342,6 +386,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#E6EDF3",
         background: "#0D1117",
         cursor: "#2F81F7",
+        bold: None,
         palette: [
             "#484F58", "#FF7B72", "#3FB950", "#D29922", "#58A6FF", "#BC8CFF", "#39C5CF", "#B1BAC4",
             "#6E7681", "#FFA198", "#56D364", "#E3B341", "#79C0FF", "#D2A8FF", "#56D4DD", "#FFFFFF",
@@ -353,6 +398,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#EBDBB2",
         background: "#282828",
         cursor: "#EBDBB2",
+        bold: None,
         palette: [
             "#282828", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#A89984",
             "#928374", "#FB4934", "#B8BB26", "#FABD2F", "#83A598", "#D3869B", "#8EC07C", "#EBDBB2",
@@ -364,6 +410,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#EBDBB2",
         background: "#1D2021",
         cursor: "#EBDBB2",
+        bold: None,
         palette: [
             "#1D2021", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#A89984",
             "#928374", "#FB4934", "#B8BB26", "#FABD2F", "#83A598", "#D3869B", "#8EC07C", "#EBDBB2",
@@ -375,6 +422,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#C6C8D1",
         background: "#161821",
         cursor: "#C6C8D1",
+        bold: None,
         palette: [
             "#1E2132", "#E27878", "#B4BE82", "#E2A478", "#84A0C6", "#A093C7", "#89B8C2", "#C6C8D1",
             "#6B7089", "#E98989", "#C0CA8E", "#E9B189", "#91ACD1", "#ADA0D3", "#95C4CE", "#D2D4DE",
@@ -386,6 +434,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#C5C9C5",
         background: "#181616",
         cursor: "#C8C093",
+        bold: None,
         palette: [
             "#0D0C0C", "#C4746E", "#8A9A7B", "#C4B28A", "#8BA4B0", "#A292A3", "#8EA4A2", "#C8C093",
             "#A6A69C", "#E46876", "#87A987", "#E6C384", "#7FB4CA", "#938AA9", "#7AA89F", "#C5C9C5",
@@ -397,6 +446,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#DCD7BA",
         background: "#1F1F28",
         cursor: "#DCD7BA",
+        bold: None,
         palette: [
             "#090618", "#C34043", "#76946A", "#C0A36E", "#7E9CD8", "#957FB8", "#6A9589", "#C8C093",
             "#727169", "#E82424", "#98BB6C", "#E6C384", "#7FB4CA", "#938AA9", "#7AA89F", "#DCD7BA",
@@ -408,6 +458,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#FFFFFF",
         background: "#000000",
         cursor: "#FFFFFF",
+        bold: None,
         palette: [
             "#000000", "#FF5F59", "#44BC44", "#D0BC00", "#2FAFFF", "#FEACD0", "#00D3D0", "#A6A6A6",
             "#595959", "#FF7F9F", "#00C06F", "#FEC43F", "#79A8FF", "#B6A0FF", "#6AE4B9", "#FFFFFF",
@@ -419,6 +470,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#FDFFF1",
         background: "#272822",
         cursor: "#C0C1B5",
+        bold: None,
         palette: [
             "#272822", "#F92672", "#A6E22E", "#E6DB74", "#FD971F", "#AE81FF", "#66D9EF", "#FDFFF1",
             "#6E7066", "#F92672", "#A6E22E", "#E6DB74", "#FD971F", "#AE81FF", "#66D9EF", "#FDFFF1",
@@ -430,6 +482,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#FCFCFA",
         background: "#2D2A2E",
         cursor: "#C1C0C0",
+        bold: None,
         palette: [
             "#2D2A2E", "#FF6188", "#A9DC76", "#FFD866", "#FC9867", "#AB9DF2", "#78DCE8", "#FCFCFA",
             "#727072", "#FF6188", "#A9DC76", "#FFD866", "#FC9867", "#AB9DF2", "#78DCE8", "#FCFCFA",
@@ -441,6 +494,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#D6DEEB",
         background: "#011627",
         cursor: "#7E57C2",
+        bold: None,
         palette: [
             "#011627", "#EF5350", "#22DA6E", "#ADDB67", "#82AAFF", "#C792EA", "#21C7A8", "#FFFFFF",
             "#575656", "#EF5350", "#22DA6E", "#FFEB95", "#82AAFF", "#C792EA", "#7FDBCA", "#FFFFFF",
@@ -452,6 +506,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#CDCECF",
         background: "#192330",
         cursor: "#CDCECF",
+        bold: None,
         palette: [
             "#393B44", "#C94F6D", "#81B29A", "#DBC074", "#719CD6", "#9D79D6", "#63CDCF", "#DFDFE0",
             "#575860", "#D16983", "#8EBAA4", "#E0C989", "#86ABDC", "#BAA1E2", "#7AD5D6", "#E4E4E5",
@@ -463,6 +518,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#D8DEE9",
         background: "#2E3440",
         cursor: "#D8DEE9",
+        bold: None,
         palette: [
             "#3B4252", "#BF616A", "#A3BE8C", "#EBCB8B", "#81A1C1", "#B48EAD", "#88C0D0", "#E5E9F0",
             "#4C566A", "#BF616A", "#A3BE8C", "#EBCB8B", "#81A1C1", "#B48EAD", "#8FBCBB", "#ECEFF4",
@@ -474,6 +530,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#ABB2BF",
         background: "#282C34",
         cursor: "#528BFF",
+        bold: None,
         palette: [
             "#282C34", "#E06C75", "#98C379", "#E5C07B", "#61AFEF", "#C678DD", "#56B6C2", "#ABB2BF",
             "#545862", "#E06C75", "#98C379", "#E5C07B", "#61AFEF", "#C678DD", "#56B6C2", "#BE5046",
@@ -485,6 +542,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#E0DEF4",
         background: "#191724",
         cursor: "#E0DEF4",
+        bold: None,
         palette: [
             "#26233A", "#EB6F92", "#31748F", "#F6C177", "#9CCFD8", "#C4A7E7", "#EBBCBA", "#E0DEF4",
             "#6E6A86", "#EB6F92", "#31748F", "#F6C177", "#9CCFD8", "#C4A7E7", "#EBBCBA", "#E0DEF4",
@@ -496,6 +554,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#E0DEF4",
         background: "#232136",
         cursor: "#E0DEF4",
+        bold: None,
         palette: [
             "#393552", "#EB6F92", "#3E8FB0", "#F6C177", "#9CCFD8", "#C4A7E7", "#EA9A97", "#E0DEF4",
             "#6E6A86", "#EB6F92", "#3E8FB0", "#F6C177", "#9CCFD8", "#C4A7E7", "#EA9A97", "#E0DEF4",
@@ -507,6 +566,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#839496",
         background: "#002B36",
         cursor: "#93A1A1",
+        bold: None,
         palette: [
             "#073642", "#DC322F", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#EEE8D5",
             "#002B36", "#CB4B16", "#586E75", "#657B83", "#839496", "#6C71C4", "#93A1A1", "#FDF6E3",
@@ -518,6 +578,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#C0CAF5",
         background: "#1A1B26",
         cursor: "#C0CAF5",
+        bold: None,
         palette: [
             "#15161E", "#F7768E", "#9ECE6A", "#E0AF68", "#7AA2F7", "#BB9AF7", "#7DCFFF", "#A9B1D6",
             "#414868", "#F7768E", "#9ECE6A", "#E0AF68", "#7AA2F7", "#BB9AF7", "#7DCFFF", "#C0CAF5",
@@ -529,6 +590,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#C8D3F5",
         background: "#222436",
         cursor: "#C8D3F5",
+        bold: None,
         palette: [
             "#1B1D2B", "#FF757F", "#C3E88D", "#FFC777", "#82AAFF", "#C099FF", "#86E1FC", "#828BB8",
             "#444A73", "#FF757F", "#C3E88D", "#FFC777", "#82AAFF", "#C099FF", "#86E1FC", "#C8D3F5",
@@ -540,6 +602,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#C0CAF5",
         background: "#24283B",
         cursor: "#C0CAF5",
+        bold: None,
         palette: [
             "#1D202F", "#F7768E", "#9ECE6A", "#E0AF68", "#7AA2F7", "#BB9AF7", "#7DCFFF", "#A9B1D6",
             "#4E5575", "#F7768E", "#9ECE6A", "#E0AF68", "#7AA2F7", "#BB9AF7", "#7DCFFF", "#C0CAF5",
@@ -551,6 +614,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#C5C8C6",
         background: "#1D1F21",
         cursor: "#C5C8C6",
+        bold: None,
         palette: [
             "#000000", "#CC6666", "#B5BD68", "#F0C674", "#81A2BE", "#B294BB", "#8ABEB7", "#FFFFFF",
             "#4C4C4C", "#CC6666", "#B5BD68", "#F0C674", "#81A2BE", "#B294BB", "#8ABEB7", "#FFFFFF",
@@ -563,6 +627,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#1D1D20",
         background: "#FFFFFF",
         cursor: "#1D1D20",
+        bold: None,
         palette: [
             "#1D1D20", "#C01C28", "#26A269", "#A2734C", "#12488B", "#A347BA", "#2AA1B3", "#C2C2C2",
             "#5D5D5D", "#F66151", "#33D17A", "#E9AD0C", "#2A7BDE", "#C061CB", "#33C7DE", "#FFFFFF",
@@ -574,6 +639,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#5C6166",
         background: "#F8F9FA",
         cursor: "#FFAA33",
+        bold: None,
         palette: [
             "#000000", "#EA6C6D", "#6CBF43", "#ECA944", "#3199E1", "#9E75C7", "#46BA94", "#BABABA",
             "#686868", "#F07171", "#86B300", "#F2AE49", "#399EE6", "#A37ACC", "#4CBF99", "#D1D1D1",
@@ -585,6 +651,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#4C4F69",
         background: "#EFF1F5",
         cursor: "#DC8A78",
+        bold: None,
         palette: [
             "#5C5F77", "#D20F39", "#40A02B", "#DF8E1D", "#1E66F5", "#EA76CB", "#179299", "#ACB0BE",
             "#6C6F85", "#D20F39", "#40A02B", "#DF8E1D", "#1E66F5", "#EA76CB", "#179299", "#4C4F69",
@@ -596,6 +663,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#3D2B5A",
         background: "#F6F2EE",
         cursor: "#3D2B5A",
+        bold: None,
         palette: [
             "#352C24", "#A5222F", "#396847", "#AC5402", "#2848A9", "#6E33CE", "#287980", "#BFB6AE",
             "#534C45", "#B3434E", "#577F63", "#B86E28", "#4863B6", "#8452D5", "#488D93", "#F4ECE6",
@@ -607,6 +675,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#5C6A72",
         background: "#FDF6E3",
         cursor: "#5C6A72",
+        bold: None,
         palette: [
             "#5C6A72", "#F85552", "#8DA101", "#DFA000", "#3A94C5", "#DF69BA", "#35A77C", "#E0DCC7",
             "#5C6A72", "#F85552", "#8DA101", "#DFA000", "#3A94C5", "#DF69BA", "#35A77C", "#E0DCC7",
@@ -618,6 +687,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#100F0F",
         background: "#FFFCF0",
         cursor: "#100F0F",
+        bold: None,
         palette: [
             "#100F0F", "#AF3029", "#66800B", "#AD8301", "#205EA6", "#A02F6F", "#24837B", "#6F6E69",
             "#B7B5AC", "#D14D41", "#879A39", "#D0A215", "#4385BE", "#CE5D97", "#3AA99F", "#CECDC3",
@@ -629,6 +699,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#1F2328",
         background: "#FFFFFF",
         cursor: "#0969DA",
+        bold: None,
         palette: [
             "#24292F", "#CF222E", "#116329", "#4D2D00", "#0969DA", "#8250DF", "#1B7C83", "#6E7781",
             "#57606A", "#A40E26", "#1A7F37", "#633C01", "#218BFF", "#A475F9", "#3192AA", "#8C959F",
@@ -640,6 +711,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#3C3836",
         background: "#FBF1C7",
         cursor: "#3C3836",
+        bold: None,
         palette: [
             "#FBF1C7", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#7C6F64",
             "#928374", "#9D0006", "#79740E", "#B57614", "#076678", "#8F3F71", "#427B58", "#3C3836",
@@ -651,6 +723,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#33374C",
         background: "#E8E9EC",
         cursor: "#33374C",
+        bold: None,
         palette: [
             "#DCDFE7", "#CC517A", "#668E3D", "#C57339", "#2D539E", "#7759B4", "#3F83A6", "#33374C",
             "#8389A3", "#CC3768", "#598030", "#B6662D", "#22478E", "#6845AD", "#327698", "#262A3F",
@@ -662,6 +735,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#545464",
         background: "#F2ECBC",
         cursor: "#43436C",
+        bold: None,
         palette: [
             "#1F1F28", "#C84053", "#6F894E", "#77713F", "#4D699B", "#B35B79", "#597B75", "#545464",
             "#8A8980", "#D7474B", "#6E915F", "#836F4A", "#6693BF", "#624C83", "#5E857A", "#43436C",
@@ -673,6 +747,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#000000",
         background: "#FFFFFF",
         cursor: "#000000",
+        bold: None,
         palette: [
             "#000000", "#A60000", "#006800", "#6F5500", "#0031A9", "#721045", "#005E8B", "#A6A6A6",
             "#595959", "#972500", "#00663F", "#884900", "#3548CF", "#531AB6", "#005F5F", "#595959",
@@ -684,6 +759,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#2A2C33",
         background: "#F9F9F9",
         cursor: "#BBBBBB",
+        bold: None,
         palette: [
             "#000000", "#DE3E35", "#3F953A", "#D2B67C", "#2F5AF3", "#950095", "#3F953A", "#BBBBBB",
             "#000000", "#DE3E35", "#3F953A", "#D2B67C", "#2F5AF3", "#A00095", "#3F953A", "#FFFFFF",
@@ -695,6 +771,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#575279",
         background: "#FAF4ED",
         cursor: "#575279",
+        bold: None,
         palette: [
             "#F2E9E1", "#B4637A", "#286983", "#EA9D34", "#56949F", "#907AA9", "#D7827E", "#575279",
             "#9893A5", "#B4637A", "#286983", "#EA9D34", "#56949F", "#907AA9", "#D7827E", "#575279",
@@ -706,6 +783,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#657B83",
         background: "#FDF6E3",
         cursor: "#586E75",
+        bold: None,
         palette: [
             "#073642", "#DC322F", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#EEE8D5",
             "#002B36", "#CB4B16", "#586E75", "#657B83", "#839496", "#6C71C4", "#93A1A1", "#FDF6E3",
@@ -717,6 +795,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#3760BF",
         background: "#E1E2E7",
         cursor: "#3760BF",
+        bold: None,
         palette: [
             "#E9E9ED", "#F52A65", "#587539", "#8C6C3E", "#2E7DE9", "#9854F1", "#007197", "#6172B0",
             "#A1A6C5", "#F52A65", "#587539", "#8C6C3E", "#2E7DE9", "#9854F1", "#007197", "#3760BF",
@@ -728,6 +807,7 @@ pub const TERMINAL_THEMES: &[TerminalTheme] = &[
         foreground: "#4D4D4C",
         background: "#FFFFFF",
         cursor: "#4D4D4C",
+        bold: None,
         palette: [
             "#000000", "#C82829", "#718C00", "#EAB700", "#4271AE", "#8959A8", "#3E999F", "#BFBFBF",
             "#000000", "#C82829", "#718C00", "#EAB700", "#4271AE", "#8959A8", "#3E999F", "#FFFFFF",
@@ -902,6 +982,11 @@ mod tests {
             }
             let fg = contrast(t.foreground, t.background);
             assert!(fg >= 4.0, "{}: foreground is {fg:.2}:1", t.name);
+            if let Some(bold) = t.bold {
+                assert!(hex(bold), "{}: bad colour {bold}", t.name);
+                let b = contrast(bold, t.background);
+                assert!(b >= 4.0, "{}: bold is {b:.2}:1", t.name);
+            }
         }
     }
 

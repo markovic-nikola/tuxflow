@@ -502,3 +502,12 @@ marks something VTE gives TuxFlow that stock iced_term does not.
     timer must not park the UI thread behind a flood — a skipped sample is
     just answered on the next tick. Both reads share one body
     (`text_above_cursor`).
+35. **Bold default text takes `bright_foreground`** (the per-cell colour
+    lookup in `view.rs`). Upstream carried `ColorPalette::bright_foreground`
+    but nothing ever asked for it, so bold differed from regular text by
+    weight alone — unreadable as a difference in a scheme whose body text
+    is a saturated green. A cell flagged BOLD (or DIM_BOLD, dimmed
+    afterwards as before) whose colour is the DEFAULT foreground now
+    resolves `NamedColor::BrightForeground`, which falls back to the
+    foreground when the palette names none: schemes without one draw as
+    they did. Explicitly coloured bold text is untouched.

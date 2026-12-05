@@ -1,0 +1,24 @@
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Sat, 05 Dec 2026 01:54:59 +0000
+Description: TuxFlow apt repository
+Label: TuxFlow
+Origin: TuxFlow
+Suite: stable
+MD5Sum:
+ d84ff6c0c05402a80c143dc560c12c59              174 Release
+ 3593eb362a89d26030191a4a45bbfe60             5030 main/binary-amd64/Packages
+ 8e7237d86bcd304d372da81afa75ae33             1470 main/binary-amd64/Packages.gz
+SHA1:
+ bfbe0c006a4454d9e6cdc9ca0c66074fc0ad48ed              174 Release
+ 097aeb730024a56843a25cc31d4e9624efd9ecf8             5030 main/binary-amd64/Packages
+ 8f6864a0ccdf6e782b01d694c4ee7438fe0f9925             1470 main/binary-amd64/Packages.gz
+SHA256:
+ a074b94f1a25e80d0a7101691eca4ee43be1cfd6ca6e6f0bfa32794add098834              174 Release
+ 9822027b5856e5448e7f5ccc7b485a18ff17e18d4f85da71064c4ef5f8091155             5030 main/binary-amd64/Packages
+ 4f95b2a88e75bc232a84bcbb0c22a044f842b3a1f2daf294238f20e7521fa5c7             1470 main/binary-amd64/Packages.gz
+SHA512:
+ 51d6f8fbda3f6d2247a6a1e3812e07302875b29534e03ddab84e8316fb28e05a66eb850c2868c8a4d88215f4daa8dc9264c321a0e964dd4f2784a76b58bc9e8f              174 Release
+ 11cae8e005bfdaac6777e20ef640c646bb343d5f3096f94044066410e19dd34896a2ecef969f584afa71867aeacbfe31e4248f65e60642426e6b5651209a3d8d             5030 main/binary-amd64/Packages
+ aee3db785ba78c9a536eb58d74fe9b08d043a68ee86dcb3c6faa3081ca21d4d52c013ca54c38742784615cda1db85c942728f6bfec0efd297a31d4c330e1333e             1470 main/binary-amd64/Packages.gz

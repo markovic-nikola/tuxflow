@@ -122,6 +122,19 @@ pub enum McpCommand {
         lines: usize,
         reply: oneshot::Sender<CommandResult>,
     },
+    /// Put `text` on the user's clipboard — this machine's, wherever the
+    /// agent asking runs.
+    CopyText {
+        text: String,
+        reply: oneshot::Sender<CommandResult>,
+    },
+    /// Hand the user the file at `path` (as the agent names it: absolute,
+    /// `~/…`, or relative to the project). A remote project's file is
+    /// fetched into this machine's Downloads; the reply is where it landed.
+    SendFile {
+        path: String,
+        reply: oneshot::Sender<CommandResult>,
+    },
     /// A Claude Code hook's report on agent `name` (`mcp::agent_hooks`);
     /// `None` for a hook whose event changes nothing. No reply: the hook
     /// has already hung up.

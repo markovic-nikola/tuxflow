@@ -174,6 +174,70 @@ fn socket_client_sees_snapshots_and_tool_calls_reach_the_bridge() {
     );
 }
 
+/// The two tools that reach the user's machine: the text and the path
+/// arrive at the UI as given, and its answer is what the agent reads.
+#[test]
+fn clipboard_and_file_calls_reach_the_ui_with_their_payload() {
+    let (handle, mut rx) = server("deliver");
+    let stream = UnixStream::connect(handle.socket_path()).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut writer = stream;
+    handshake(&mut writer, &mut reader);
+
+    let ui = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            match rx.blocking_recv() {
+                Some(McpCommand::CopyText { text, reply }) => {
+                    let _ = reply.send(CommandResult::Ok("copied".into()));
+                    seen.push(format!("copy:{text}"));
+                }
+                Some(McpCommand::SendFile { path, reply }) => {
+                    let _ = reply.send(CommandResult::Error("not a file: out/x.pdf".into()));
+                    seen.push(format!("file:{path}"));
+                }
+                other => panic!("unexpected command: {}", other.is_some()),
+            }
+        }
+        seen
+    });
+
+    let text = "line one\n  indented 'quoted' \u{1f600}";
+    let copied = call(
+        &mut writer,
+        &mut reader,
+        2,
+        "tools/call",
+        json!({"name": "copy_to_clipboard", "arguments": {"text": text}}),
+    );
+    assert_eq!(tool_result(&copied)["success"], true);
+    let sent = call(
+        &mut writer,
+        &mut reader,
+        3,
+        "tools/call",
+        json!({"name": "send_file", "arguments": {"path": "out/x.pdf"}}),
+    );
+    let result = tool_result(&sent);
+    assert_eq!(result["success"], false);
+    assert_eq!(result["message"], "not a file: out/x.pdf");
+    assert_eq!(
+        ui.join().unwrap(),
+        [format!("copy:{text}"), "file:out/x.pdf".to_string()]
+    );
+
+    // Empty text never reaches the UI: it would only blank the clipboard.
+    let empty = call(
+        &mut writer,
+        &mut reader,
+        4,
+        "tools/call",
+        json!({"name": "copy_to_clipboard", "arguments": {"text": ""}}),
+    );
+    assert_eq!(empty["result"]["isError"], true, "{empty}");
+    handle.stop();
+}
+
 /// Newer clients open with `server/discover` and fall back to `initialize`
 /// on "method not found". rmcp closes the connection on it instead, so the
 /// server answers the probe itself and the SAME connection still serves.

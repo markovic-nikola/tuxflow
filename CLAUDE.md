@@ -45,6 +45,7 @@ tuxflow-core/              # GUI-independent (no GTK/iced/VTE types allowed)
       detector.rs          # Tech stack auto-detection (package.json, Cargo.toml, etc.) over ProjectFs
     remote/
       mod.rs               # ProjectLocation (Local/Ssh), sh_quote, ssh ControlMaster options, remote command wrapping
+      download.rs          # Files handed to the user (MCP send_file): path resolution, host fetch, never-overwrite save
       fs.rs                # ProjectFs trait: LocalFs (std::fs) / SshFs (ssh exec over shared connection); dir completions
       git.rs               # Git plumbing both shells consume: status/diffstat, diffs + syntect + word-diff, commit/push/pull/sync
       icon.rs              # Remote icons: saved as ssh://host/path refs, copied into ~/.cache/tuxflow/icons per machine
@@ -58,7 +59,7 @@ tuxflow-core/              # GUI-independent (no GTK/iced/VTE types allowed)
       vite.rs              # Reads laravel-vite-plugin's public/hot — fallback for hosts without tmux
     mcp/
       server.rs            # MCP server on Unix socket (/tmp/tuxflow-<project>.sock)
-      tools.rs             # MCP tools: list_processes, get_process_logs, start/stop/restart
+      tools.rs             # MCP tools: list_processes, get_process_logs, start/stop/restart, copy_to_clipboard, send_file
       bridge.rs            # UI<->MCP thread bridge, LogBuffer (VecDeque ring buffer)
       setup.rs             # MCP integration snippets shared by both settings UIs
     util/
@@ -107,6 +108,7 @@ The batch log under TODO cites GTK files and behaviours by name (the iced port w
 
 - **Process categories:** `ProcessCategory::Command`, `Agent`, `Terminal`, `SSH` — each gets a dedicated sidebar section. SSH connections are ordinary terminals running `ssh` commands, reusing the full process management infrastructure (auto-restart handles reconnection)
 - **MCP bridge:** each project gets an ISOLATED `McpBridge::isolated()` (own maps, own socket `$XDG_RUNTIME_DIR/tuxflow-<name>.sock`), snapshots rewritten at the top of `update()` whenever a fingerprint of the process list moves, logs read straight off the grid on demand (fork patch 25 `recent_text`); remote projects reverse-forward the socket to the host with a Python shim — the MCP batch in the TODO has the whole design
+- **Agent → user's machine (MCP):** the server runs in the app, so two tools act on the machine the user sits at even when the agent is on a host: `copy_to_clipboard` (`McpCommand::CopyText` → `iced::clipboard::write`) and `send_file` (`McpCommand::SendFile`; core `remote/download.rs`). A remote project's file is fetched over the shared ssh connection into `~/Downloads` (`dirs::download_dir`) under the first free name (`save_unique`, `create_new` — never overwrites), regular files up to `download::MAX_BYTES` only, and the refusal reason from the host script is what the agent reads; a local project's file is shown where it is, not copied — unless it lies under the temp directory (`copy_unique` into Downloads), because the tool description tells agents to make hand-over files under `/tmp` rather than in the project tree, where a generated PDF showed up as an untracked file in git. Relative paths resolve against the PROJECT directory, since an agent's cwd never reaches the app. The tool call is answered from the worker, not the event loop. Both raise a `Toast` (corner card under every modal, non-modal, self-expiring by serial: 4 s, 15 s with Open / Show in folder) — a clipboard replaced silently makes the next paste a surprise. A command cannot tell which agent sent it (the socket is per project), so the toast names the project
 - **Settings persistence:** every settings row saves immediately to `~/.config/tuxflow/settings.toml` (`settings_ui.rs`, per-change) and applies live; the file is shared with what earlier GTK-era releases wrote, so no key may be renamed
 - **Accents:** one palette (core `config/palette.rs`) feeds three pickers — the app accent plus `local_accent` and `remote_accent`, the sidebar hues that say where a project lives (green / logo gold by default). The sidebar reads accents as TEXT and thin borders, so each name carries an `accent_light` twin for light surfaces and `theme::set_scheme` re-resolves the remembered names on a scheme flip; the same table carries `status_working`/`status_restarting`, whose ambers measure ~2.2:1 on a light sidebar and need dark twins. Contrast is unit-tested in core against both schemes — 4:1 for accents, 3:1 for the dots — using constants STRICTER than what the app paints so the assertions keep a margin. Unknown names (hand-edited settings) fall back to the shipped defaults
 - **URL handling:** the fork detects links in the grid and hands Ctrl+click to the embedder (`Action::OpenUrl`, patch 12), which rewrites through the tunnel map (`rewrite_clicked_url`) before `open`; the status-bar ↗ and the row menu open the badge URL the same way

@@ -1,3 +1,4 @@
+pub mod download;
 pub mod fs;
 pub mod git;
 pub mod hold;

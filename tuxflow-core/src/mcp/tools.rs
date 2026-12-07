@@ -97,6 +97,19 @@ pub struct GetLogsParams {
     pub lines: Option<usize>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct CopyTextParams {
+    /// The exact text to put on the clipboard
+    pub text: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct SendFileParams {
+    /// Path of the file on the machine you run on: absolute, ~/…, or
+    /// relative to the project directory
+    pub path: String,
+}
+
 // --- Server ---
 
 // `#[tool_router]` generates the `Self::tool_router()` constructor and
@@ -111,6 +124,29 @@ pub struct TuxFlowMcpServer {
 impl TuxFlowMcpServer {
     pub fn new(bridge: McpBridge) -> Self {
         Self { bridge }
+    }
+
+    /// Send the UI a command and wait for its answer.
+    async fn ask_ui(
+        &self,
+        command: impl FnOnce(tokio::sync::oneshot::Sender<CommandResult>) -> McpCommand,
+    ) -> Result<Json<ActionResult>, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.bridge
+            .command_tx
+            .send(command(tx))
+            .map_err(|_| "TuxFlow is not running".to_string())?;
+        match rx.await {
+            Ok(CommandResult::Ok(message)) => Ok(Json(ActionResult {
+                success: true,
+                message,
+            })),
+            Ok(CommandResult::Error(message)) => Ok(Json(ActionResult {
+                success: false,
+                message,
+            })),
+            Err(_) => Err("Command channel closed".to_string()),
+        }
     }
 
     #[tool(
@@ -217,26 +253,11 @@ impl TuxFlowMcpServer {
         &self,
         Parameters(params): Parameters<ProcessNameParam>,
     ) -> Result<Json<ActionResult>, String> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.bridge
-            .command_tx
-            .send(McpCommand::RestartProcess {
-                name: params.process_name,
-                reply: tx,
-            })
-            .map_err(|_| "TuxFlow is not running".to_string())?;
-
-        match rx.await {
-            Ok(CommandResult::Ok(msg)) => Ok(Json(ActionResult {
-                success: true,
-                message: msg,
-            })),
-            Ok(CommandResult::Error(e)) => Ok(Json(ActionResult {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err("Command channel closed".to_string()),
-        }
+        self.ask_ui(|reply| McpCommand::RestartProcess {
+            name: params.process_name,
+            reply,
+        })
+        .await
     }
 
     #[tool(
@@ -247,26 +268,11 @@ impl TuxFlowMcpServer {
         &self,
         Parameters(params): Parameters<ProcessNameParam>,
     ) -> Result<Json<ActionResult>, String> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.bridge
-            .command_tx
-            .send(McpCommand::StopProcess {
-                name: params.process_name,
-                reply: tx,
-            })
-            .map_err(|_| "TuxFlow is not running".to_string())?;
-
-        match rx.await {
-            Ok(CommandResult::Ok(msg)) => Ok(Json(ActionResult {
-                success: true,
-                message: msg,
-            })),
-            Ok(CommandResult::Error(e)) => Ok(Json(ActionResult {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err("Command channel closed".to_string()),
-        }
+        self.ask_ui(|reply| McpCommand::StopProcess {
+            name: params.process_name,
+            reply,
+        })
+        .await
     }
 
     #[tool(
@@ -277,26 +283,54 @@ impl TuxFlowMcpServer {
         &self,
         Parameters(params): Parameters<ProcessNameParam>,
     ) -> Result<Json<ActionResult>, String> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.bridge
-            .command_tx
-            .send(McpCommand::StartProcess {
-                name: params.process_name,
-                reply: tx,
-            })
-            .map_err(|_| "TuxFlow is not running".to_string())?;
+        self.ask_ui(|reply| McpCommand::StartProcess {
+            name: params.process_name,
+            reply,
+        })
+        .await
+    }
 
-        match rx.await {
-            Ok(CommandResult::Ok(msg)) => Ok(Json(ActionResult {
-                success: true,
-                message: msg,
-            })),
-            Ok(CommandResult::Error(e)) => Ok(Json(ActionResult {
-                success: false,
-                message: e,
-            })),
-            Err(_) => Err("Command channel closed".to_string()),
+    #[tool(
+        description = "Put text on the user's clipboard, on the machine they sit at (which is \
+                       not the machine you run on when the project is remote). Use it whenever \
+                       the user asks you to copy something, or asks for text they will paste \
+                       elsewhere — a prompt for another agent, a command, a message, a snippet. \
+                       Pass the text exactly as it should be pasted. The user sees a short note \
+                       that their clipboard was replaced."
+    )]
+    async fn copy_to_clipboard(
+        &self,
+        Parameters(params): Parameters<CopyTextParams>,
+    ) -> Result<Json<ActionResult>, String> {
+        if params.text.is_empty() {
+            return Err("Nothing to copy: text is empty".to_string());
         }
+        self.ask_ui(|reply| McpCommand::CopyText {
+            text: params.text,
+            reply,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Give the user a file you produced or they asked for — a PDF, document, \
+                       image, archive, export. On a remote project the file is downloaded to \
+                       the Downloads folder of the machine the user sits at; they get a note \
+                       with buttons to open it. Use it instead of telling the user where a file \
+                       lies on a server they would have to copy it from. A file you make only \
+                       to hand over (not something the project should contain) belongs under \
+                       /tmp, not in the project tree, where it would show up in git. One \
+                       regular file per call, up to 100 MB; an existing download is never overwritten."
+    )]
+    async fn send_file(
+        &self,
+        Parameters(params): Parameters<SendFileParams>,
+    ) -> Result<Json<ActionResult>, String> {
+        self.ask_ui(|reply| McpCommand::SendFile {
+            path: params.path,
+            reply,
+        })
+        .await
     }
 }
 
@@ -320,7 +354,11 @@ impl ServerHandler for TuxFlowMcpServer {
              get_process_logs shows its output — and do not start a second copy, and do not \
              stop or restart it unless the user asked. If a defined process is Stopped and you \
              need it, start_process brings it up under the user's eyes rather than in your own \
-             shell. Resources: tuxflow://processes, tuxflow://logs/{name}, tuxflow://config."
+             shell. Two tools reach the user's own machine, which is not yours when the \
+             project is remote: copy_to_clipboard puts text on their clipboard (use it when \
+             they ask you to copy something or to write text they will paste elsewhere), and \
+             send_file delivers a file you produced to their Downloads folder (create such a \
+             file under /tmp unless it belongs in the project). Resources: tuxflow://processes, tuxflow://logs/{name}, tuxflow://config."
                 .into(),
         );
         info

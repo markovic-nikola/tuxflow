@@ -692,6 +692,12 @@ struct App {
     /// A (heading, body) message awaiting an OK — GTK's AlertDialog for
     /// things that failed but need no decision.
     notice: Option<(String, String)>,
+    /// What an agent just did on this machine over MCP (clipboard, a
+    /// delivered file) — a corner card that asks nothing and leaves on its
+    /// own.
+    toast: Option<Toast>,
+    /// Names each toast, so an expiry timer only takes down its own.
+    toast_serial: u64,
     /// A file drag is over the window.
     file_hover: bool,
     /// The status bar's update chip state.
@@ -1188,6 +1194,16 @@ enum Event {
     /// Status-bar Clear: empty the selected terminal's grid, child intact.
     ClearTerminal,
     NoticeDismiss,
+    /// A toast's time is up; ignored unless it is still the one showing.
+    ToastExpire(u64),
+    ToastDismiss,
+    /// A toast's button: open the delivered file, or the folder it is in.
+    ToastOpen(std::path::PathBuf),
+    /// An agent's `send_file` settled (the agent has its answer already).
+    FileReceived {
+        project: String,
+        result: Result<std::path::PathBuf, String>,
+    },
     /// A release check answered (a newer version, or nothing). Carries
     /// whether this binary can be upgraded in place.
     UpdateChecked(Option<(UpdateInfo, bool)>),
@@ -1415,6 +1431,8 @@ impl App {
             git_tick_stamp: 0,
             add_form_epoch: 0,
             notice: None,
+            toast: None,
+            toast_serial: 0,
             file_hover: false,
             update_badge: UpdateBadge::Hidden,
             update_card: None,
@@ -6241,6 +6259,33 @@ impl App {
                 self.notice = None;
                 self.focus_selected_terminal()
             }
+            Event::ToastExpire(id) => {
+                if self.toast.as_ref().is_some_and(|t| t.id == id) {
+                    self.toast = None;
+                }
+                Task::none()
+            }
+            Event::ToastDismiss => {
+                self.toast = None;
+                Task::none()
+            }
+            Event::ToastOpen(path) => {
+                if let Err(e) = open::that(&path) {
+                    log::error!("open {}: {e}", path.display());
+                }
+                self.toast = None;
+                Task::none()
+            }
+            Event::FileReceived { project, result } => match result {
+                Ok(path) => {
+                    log::info!("MCP: file from '{project}' → {}", path.display());
+                    self.show_toast(Toast::file(&project, path))
+                }
+                Err(e) => {
+                    log::warn!("MCP: send_file in '{project}' failed: {e}");
+                    Task::none()
+                }
+            },
             Event::UpdateChecked(found) => {
                 // A pending restart already has the new version on disk;
                 // offering to download it again would be a step backwards.
@@ -7418,6 +7463,10 @@ impl App {
         // drag is active.
         if self.dragging() {
             layers.push(self.view_drag_layer());
+        }
+        // Under every modal: it asks nothing, so it never covers a question.
+        if let Some(toast) = &self.toast {
+            layers.push(view_toast(toast));
         }
         if self.palette_open {
             layers.push(self.view_palette());
@@ -10688,6 +10737,54 @@ impl App {
                 self.agent_event(project, &name, event);
                 return Task::none();
             }
+            McpCommand::CopyText { text, reply } => {
+                let Some(pidx) = self.project_index(project) else {
+                    let _ = reply.send(CommandResult::Error("Project is closed".into()));
+                    return Task::none();
+                };
+                let chars = text.chars().count();
+                let name = self.projects[pidx].name.clone();
+                log::info!("MCP: clipboard ← {chars} characters from '{name}'");
+                let _ = reply.send(CommandResult::Ok(format!(
+                    "Copied {chars} characters to the user's clipboard"
+                )));
+                return Task::batch([
+                    iced::clipboard::write(text),
+                    self.show_toast(Toast::copied(&name, chars)),
+                ]);
+            }
+            McpCommand::SendFile { path, reply } => {
+                let Some(pidx) = self.project_index(project) else {
+                    let _ = reply.send(CommandResult::Error("Project is closed".into()));
+                    return Task::none();
+                };
+                let state = &self.projects[pidx];
+                let name = state.name.clone();
+                let host = state.location.host().map(String::from);
+                let resolved = remote::download::resolve(&state.location.dir_str(), &path);
+                // The agent is answered from the worker: its tool call
+                // waits on the transfer, not on this event loop.
+                return Task::perform(
+                    tokio::task::spawn_blocking(move || {
+                        let result = receive_file(host.as_deref(), &resolved);
+                        let _ = reply.send(match &result {
+                            Ok(path) => CommandResult::Ok(match host {
+                                Some(_) => {
+                                    format!("Saved on the user's machine as {}", path.display())
+                                }
+                                None => format!("Given to the user: {}", path.display()),
+                            }),
+                            Err(e) => CommandResult::Error(e.clone()),
+                        });
+                        result
+                    }),
+                    move |joined| Event::FileReceived {
+                        project: name.clone(),
+                        result: joined
+                            .unwrap_or_else(|e| Err(format!("download worker died: {e}"))),
+                    },
+                );
+            }
             McpCommand::ReadLogs { name, lines, reply } => {
                 let result = match self.entry_by_name(project, &name) {
                     Some((pidx, index)) => match &self.projects[pidx].entries[index].terminal {
@@ -10744,6 +10841,16 @@ impl App {
         );
         let _ = reply.send(result);
         task
+    }
+
+    /// Raise `toast`, replacing whatever is up, and time its exit.
+    fn show_toast(&mut self, mut toast: Toast) -> Task<Event> {
+        self.toast_serial += 1;
+        let id = self.toast_serial;
+        toast.id = id;
+        let stay = toast.stay();
+        self.toast = Some(toast);
+        Task::perform(tokio::time::sleep(stay), move |_| Event::ToastExpire(id))
     }
 
     /// The (project, entry) an MCP command names — the socket is per
@@ -10886,6 +10993,136 @@ impl App {
             iced::window::close_requests().map(Event::WindowCloseRequested),
         ])
     }
+}
+
+/// A corner card reporting what an agent did on this machine.
+#[derive(Debug, Clone)]
+struct Toast {
+    id: u64,
+    title: String,
+    detail: String,
+    /// A delivered file: the card gains Open / Show in folder and stays
+    /// long enough to reach them.
+    file: Option<std::path::PathBuf>,
+}
+
+impl Toast {
+    /// The clipboard was replaced — said aloud, because otherwise the next
+    /// paste is a surprise.
+    fn copied(project: &str, chars: usize) -> Self {
+        Toast {
+            id: 0,
+            title: "Agent copied to your clipboard".into(),
+            detail: format!(
+                "{chars} character{} · {project}",
+                if chars == 1 { "" } else { "s" }
+            ),
+            file: None,
+        }
+    }
+
+    fn file(project: &str, path: std::path::PathBuf) -> Self {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        Toast {
+            id: 0,
+            title: format!("{name} from {project}"),
+            detail: home_relative(&path),
+            file: Some(path),
+        }
+    }
+
+    fn stay(&self) -> Duration {
+        Duration::from_secs(if self.file.is_some() { 15 } else { 4 })
+    }
+}
+
+/// `path` with the home directory written as `~`.
+fn home_relative(path: &std::path::Path) -> String {
+    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(|p| p.to_owned())) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The file an agent's `send_file` names, on this machine: fetched into
+/// Downloads from `host`, or — the project being local — the file itself,
+/// since a copy would only be a second file to keep in step. A local file
+/// under the temp directory is the exception: agents are told to make
+/// hand-over files there, and it does not outlive a reboot, so it is
+/// copied to Downloads like a remote one.
+/// Blocking — call from a worker.
+fn receive_file(host: Option<&str>, resolved: &str) -> Result<std::path::PathBuf, String> {
+    let downloads = || {
+        dirs::download_dir()
+            .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+            .ok_or("this machine has no Downloads folder".to_string())
+    };
+    match host {
+        Some(host) => remote::download::fetch_file(host, resolved, &downloads()?),
+        None => {
+            let path = remote::download::local_path(resolved);
+            if !path.is_file() {
+                return Err(format!("not a file: {}", path.display()));
+            }
+            if path.starts_with(std::env::temp_dir()) {
+                remote::download::copy_unique(&path, &downloads()?)
+            } else {
+                Ok(path)
+            }
+        }
+    }
+}
+
+/// The toast, bottom right above the status bar. Its layer fills the
+/// window but only the buttons take the pointer, so the terminal under it
+/// stays clickable.
+fn view_toast(toast: &Toast) -> Element<'_, Event> {
+    let close = button(text("\u{00d7}").size(12))
+        .padding([2, 7])
+        .style(theme::ghost(pal().text))
+        .on_press(Event::ToastDismiss);
+    let mut card = column![
+        row![
+            text(&toast.title)
+                .size(13)
+                .font(bold())
+                .color(pal().text)
+                .width(Length::Fill),
+            close,
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center),
+        text(&toast.detail).size(11).color(pal().text_secondary),
+    ]
+    .spacing(4);
+    if let Some(path) = &toast.file {
+        let action = |label: &'static str, target: std::path::PathBuf| {
+            button(text(label).size(11))
+                .padding([4, 12])
+                .style(theme::pill_button(LOCAL_ACCENT))
+                .on_press(Event::ToastOpen(target))
+        };
+        let mut actions = row![action("Open", path.clone())].spacing(8);
+        if let Some(folder) = path.parent() {
+            actions = actions.push(action("Show in folder", folder.to_path_buf()));
+        }
+        card = card.push(container(actions).padding(iced::Padding::ZERO.top(6)));
+    }
+    container(
+        container(card)
+            .padding(12)
+            .width(320)
+            .style(theme::form_card),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(iced::Alignment::End)
+    .align_y(iced::Alignment::End)
+    .padding(iced::Padding::new(16.0).bottom(44))
+    .into()
 }
 
 /// The bytes to type for `files`: each path as the machine running the

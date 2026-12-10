@@ -112,6 +112,17 @@ pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
+/// `today` plus a number of days (a form's "Tomorrow", "+1 week").
+pub fn days_ahead(today: NaiveDate, days: u32) -> NaiveDate {
+    today + Duration::days(i64::from(days))
+}
+
+/// A date as a form field shows it for editing: readable, and a form
+/// [`parse_date`] takes back unchanged ("14 Dec 2026").
+pub fn editable_date(date: NaiveDate) -> String {
+    date.format("%-d %b %Y").to_string()
+}
+
 /// A row's "when" column inside its group: the group's caption already
 /// says the day for today and tomorrow, and the month for the two weeks.
 pub fn when_label(date: NaiveDate, time: Option<NaiveTime>, today: NaiveDate) -> String {
@@ -537,6 +548,20 @@ mod tests {
         ] {
             assert_eq!(parse_time(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn an_editable_date_parses_back_to_itself() {
+        for date in [
+            day(2026, 12, 14),
+            day(2027, 1, 5),
+            day(2025, 5, 31),
+            day(2028, 2, 29),
+        ] {
+            let shown = editable_date(date);
+            assert_eq!(parse_date(&shown, thursday()), Some(date), "{shown}");
+        }
+        assert_eq!(editable_date(day(2026, 12, 14)), "14 Dec 2026");
     }
 
     #[test]

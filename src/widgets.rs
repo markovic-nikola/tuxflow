@@ -243,6 +243,24 @@ pub fn suggestion_list<'a, M: Clone + 'a>(
     .into()
 }
 
+/// The dimmed sheet behind a card that has the screen to itself; a press
+/// on it is the card's way out.
+pub fn backdrop<'a, M: Clone + 'a>(on_press: M) -> Element<'a, M> {
+    iced::widget::mouse_area(
+        container(column![])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(iced::Background::Color(iced::Color::from_rgba(
+                    0.0, 0.0, 0.0, 0.4,
+                ))),
+                ..Default::default()
+            }),
+    )
+    .on_press(on_press)
+    .into()
+}
+
 /// The centered card every full-pane FORM sits in (add command/agent,
 /// add SSH) — generic over the message so the forms that live in their
 /// own modules share it.

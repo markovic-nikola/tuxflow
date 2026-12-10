@@ -956,6 +956,7 @@ enum PaletteAction {
     NewSsh,
     NewProject(add_project::Kind),
     OpenSchedule,
+    NewTask,
     /// Every project's running processes, not the active card's.
     StopAll,
     RestartAll,
@@ -1552,8 +1553,14 @@ impl App {
             tasks.push(Task::done(Event::OpenSettings));
         }
         app.schedule_changed();
-        if std::env::var("TUXFLOW_UI").as_deref() == Ok("schedule") {
-            tasks.push(Task::done(Event::OpenSchedule(None)));
+        match std::env::var("TUXFLOW_UI").as_deref() {
+            Ok("schedule") => tasks.push(Task::done(Event::OpenSchedule(None))),
+            // The agenda with its New task card up.
+            Ok("task") => tasks.push(
+                Task::done(Event::OpenSchedule(None))
+                    .chain(Task::done(Event::ScheduleMsg(schedule_view::Msg::New))),
+            ),
+            _ => {}
         }
         if std::env::var("TUXFLOW_UI").as_deref() == Ok("ssh")
             && let Some(id) = app.projects.first().map(|p| p.id)
@@ -2893,7 +2900,10 @@ impl App {
             self.schedule.reload();
             self.schedule_changed();
         }
-        self.schedule_ui = Some(schedule_view::State { filter });
+        self.schedule_ui = Some(schedule_view::State {
+            filter,
+            editor: None,
+        });
         // "What is the main area showing?" stays a single answer.
         self.settings_ui = None;
         self.git_ui = None;
@@ -2914,14 +2924,75 @@ impl App {
         let Some(state) = &mut self.schedule_ui else {
             return Task::none();
         };
+        let today = self.now_local.date();
         match msg {
             Msg::Close => return self.close_schedule(),
             Msg::Filter(filter) => state.filter = filter,
             Msg::SetDone(id, done) => {
                 self.schedule.set_done(&id, done);
-                self.schedule_changed();
+            }
+            Msg::New => {
+                // The project being looked at, then the one being worked
+                // in; the picker on the card changes it.
+                let open = |key: &String| self.projects.iter().any(|p| p.key() == *key);
+                let project = state
+                    .filter
+                    .clone()
+                    .filter(open)
+                    .or_else(|| self.projects.get(self.active).map(ProjectState::key));
+                let Some(project) = project else {
+                    return Task::none();
+                };
+                state.editor = Some(schedule_view::Editor::new(project));
+                return iced::widget::operation::focus(schedule_view::title_input());
+            }
+            Msg::Edit(id) => {
+                let Some(task) = self.schedule.tasks.get(&id) else {
+                    return Task::none();
+                };
+                state.editor = Some(schedule_view::Editor::of(&id, task));
+                return iced::widget::operation::focus(schedule_view::title_input());
+            }
+            Msg::CancelEdit => state.editor = None,
+            Msg::Delete => {
+                if let Some(id) = state.editor.take().and_then(|editor| editor.id) {
+                    self.schedule.remove(&id);
+                }
+            }
+            Msg::Submit => {
+                let Some(editor) = &mut state.editor else {
+                    return Task::none();
+                };
+                match editor.checked(today) {
+                    // Refuse, but KEEP the card with the reason on it.
+                    Err(why) => editor.error = Some(why),
+                    Ok((date, time)) => {
+                        // A task deleted elsewhere while its card was open
+                        // is written back as a new one: the user just
+                        // said what it should be.
+                        let saved = editor.id.as_deref().is_some_and(|id| {
+                            self.schedule
+                                .edit(id, &editor.project, &editor.title, date, time)
+                        });
+                        if !saved {
+                            self.schedule
+                                .add(&editor.project, &editor.title, date, time);
+                        }
+                        state.editor = None;
+                    }
+                }
+            }
+            field @ (Msg::Title(_)
+            | Msg::Project(_)
+            | Msg::Date(_)
+            | Msg::Time(_)
+            | Msg::Quick(_)) => {
+                if let Some(editor) = &mut state.editor {
+                    editor.edit(field, today);
+                }
             }
         }
+        self.schedule_changed();
         Task::none()
     }
 
@@ -4879,6 +4950,11 @@ impl App {
                         Task::batch(tasks)
                     }
                     (PaletteAction::OpenSchedule, _) => self.open_schedule(None),
+                    (PaletteAction::NewTask, _) => {
+                        let open = self.open_schedule(None);
+                        let card = self.handle_schedule(schedule_view::Msg::New);
+                        Task::batch([open, card])
+                    }
                     (_, None) => self.focus_selected_terminal(),
                 }
             }
@@ -4951,6 +5027,9 @@ impl App {
             "Open schedule",
             PaletteAction::OpenSchedule,
         ));
+        if has_project {
+            rows.push(action("SCHEDULE", "New task", PaletteAction::NewTask));
+        }
         if has_project {
             rows.push(action(
                 "ACTIONS",
@@ -6732,7 +6811,12 @@ impl App {
                         self.git_ui = None;
                         return self.focus_selected_terminal();
                     }
-                    if self.schedule_ui.is_some() {
+                    // The card first, then the view under it. Its fields
+                    // eat the first Esc to unfocus, as everywhere here.
+                    if let Some(state) = &mut self.schedule_ui {
+                        if state.editor.take().is_some() {
+                            return Task::none();
+                        }
                         return self.close_schedule();
                     }
                     // The two add forms are full-pane views like the ones
@@ -8131,18 +8215,7 @@ impl App {
         .width(380)
         .style(theme::form_card);
 
-        let backdrop = iced::widget::mouse_area(
-            container(column![])
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_| iced::widget::container::Style {
-                    background: Some(iced::Background::Color(iced::Color::from_rgba(
-                        0.0, 0.0, 0.0, 0.4,
-                    ))),
-                    ..Default::default()
-                }),
-        )
-        .on_press(Event::ConfirmCancel);
+        let backdrop = widgets::backdrop(Event::ConfirmCancel);
 
         let placed = container(card)
             .center_x(Length::Fill)
@@ -8238,18 +8311,7 @@ impl App {
         .width(460)
         .style(theme::form_card);
 
-        let backdrop = iced::widget::mouse_area(
-            container(column![])
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_| iced::widget::container::Style {
-                    background: Some(iced::Background::Color(iced::Color::from_rgba(
-                        0.0, 0.0, 0.0, 0.4,
-                    ))),
-                    ..Default::default()
-                }),
-        )
-        .on_press(Event::UpdateCardDismiss);
+        let backdrop = widgets::backdrop(Event::UpdateCardDismiss);
 
         iced::widget::stack![
             backdrop,
@@ -8283,18 +8345,7 @@ impl App {
         .width(380)
         .style(theme::form_card);
 
-        let backdrop = iced::widget::mouse_area(
-            container(column![])
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_| iced::widget::container::Style {
-                    background: Some(iced::Background::Color(iced::Color::from_rgba(
-                        0.0, 0.0, 0.0, 0.4,
-                    ))),
-                    ..Default::default()
-                }),
-        )
-        .on_press(Event::NoticeDismiss);
+        let backdrop = widgets::backdrop(Event::NoticeDismiss);
 
         iced::widget::stack![
             backdrop,
@@ -8427,18 +8478,7 @@ impl App {
         // bare container let the press fall through to the pane, which
         // focused the terminal beneath — and a focused terminal consumes
         // Esc, so the palette could no longer be closed at all.
-        let backdrop = iced::widget::mouse_area(
-            container(column![])
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_| iced::widget::container::Style {
-                    background: Some(iced::Background::Color(iced::Color::from_rgba(
-                        0.0, 0.0, 0.0, 0.4,
-                    ))),
-                    ..Default::default()
-                }),
-        )
-        .on_press(Event::PaletteClose);
+        let backdrop = widgets::backdrop(Event::PaletteClose);
 
         // Opaque: a press on the card's own padding or footer is not a
         // press on the backdrop.

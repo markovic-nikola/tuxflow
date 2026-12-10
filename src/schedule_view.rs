@@ -7,11 +7,13 @@
 
 use std::path::Path;
 
-use iced::widget::{button, checkbox, column, container, row, scrollable, text};
+use iced::widget::{
+    button, checkbox, column, container, pick_list, row, scrollable, text, text_input,
+};
 use iced::{Element, Length};
 
 use tuxflow_core::config::schedule::{Schedule, Task};
-use tuxflow_core::util::due::{self, Bucket, NaiveDateTime};
+use tuxflow_core::util::due::{self, Bucket, NaiveDate, NaiveDateTime, NaiveTime};
 
 use crate::theme::{self, CRASHED, bold, pal};
 use crate::widgets;
@@ -30,6 +32,105 @@ pub struct Project<'a> {
 pub struct State {
     /// Show one project's tasks only (its key).
     pub filter: Option<String>,
+    /// The add/edit card, when it is up.
+    pub editor: Option<Editor>,
+}
+
+/// The card that adds a task or changes one. Date and time are kept AS
+/// TYPED: what they mean is asked of core's parser when it matters, so the
+/// line under the field and Save can never disagree.
+#[derive(Debug, Clone)]
+pub struct Editor {
+    /// The task being changed; `None` adds a new one.
+    pub id: Option<String>,
+    pub title: String,
+    /// The chosen project's key.
+    pub project: String,
+    pub date: String,
+    pub time: String,
+    /// Why the last Save was refused.
+    pub error: Option<&'static str>,
+}
+
+impl Editor {
+    pub fn new(project: String) -> Self {
+        Self {
+            id: None,
+            title: String::new(),
+            project,
+            date: String::new(),
+            time: String::new(),
+            error: None,
+        }
+    }
+
+    pub fn of(id: &str, task: &Task) -> Self {
+        Self {
+            id: Some(id.to_string()),
+            title: task.title.clone(),
+            project: task.project.clone(),
+            date: task
+                .day()
+                .map_or_else(|| task.date.clone(), due::editable_date),
+            time: task.time.clone().unwrap_or_default(),
+            error: None,
+        }
+    }
+
+    /// Apply a field's change. Anything else is the caller's.
+    pub fn edit(&mut self, msg: Msg, today: NaiveDate) {
+        match msg {
+            Msg::Title(value) => self.title = value,
+            Msg::Project(choice) => self.project = choice.key,
+            Msg::Date(value) => self.date = value,
+            Msg::Time(value) => self.time = value,
+            Msg::Quick(days) => {
+                self.date = due::editable_date(due::days_ahead(today, days));
+            }
+            _ => return,
+        }
+        self.error = None;
+    }
+
+    /// What Save would store, or why it cannot.
+    pub fn checked(
+        &self,
+        today: NaiveDate,
+    ) -> Result<(NaiveDate, Option<NaiveTime>), &'static str> {
+        if self.title.trim().is_empty() {
+            return Err("A title is required.");
+        }
+        if self.date.trim().is_empty() {
+            return Err("A date is required.");
+        }
+        let date = due::parse_date(&self.date, today)
+            .ok_or("That date is not understood. Try 18.12, fri, tomorrow or +3d.")?;
+        let time = match self.time.trim() {
+            "" => None,
+            typed => Some(
+                due::parse_time(typed).ok_or("That time is not understood. Try 16:00 or 4pm.")?,
+            ),
+        };
+        Ok((date, time))
+    }
+}
+
+/// A project as the editor's picker lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub key: String,
+    name: String,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+/// The title field, so opening the card can put the cursor in it.
+pub fn title_input() -> iced::widget::Id {
+    iced::widget::Id::new("schedule-title")
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +139,18 @@ pub enum Msg {
     Filter(Option<String>),
     /// Tick a task off (`true`) or open it again.
     SetDone(String, bool),
+    /// Raise the card for a new task, or for the task with this id.
+    New,
+    Edit(String),
+    Title(String),
+    Project(Choice),
+    Date(String),
+    Time(String),
+    /// The date shortcuts: today plus this many days.
+    Quick(u32),
+    Submit,
+    Delete,
+    CancelEdit,
 }
 
 const WHEN_W: f32 = 128.0;
@@ -84,6 +197,12 @@ pub fn view<'a>(
             .size(12)
             .color(pal().text_secondary),
         iced::widget::space::horizontal(),
+        // Every task belongs to a project, so with none open there is
+        // nothing to add one to; the Disabled style says so.
+        button(text("New task").size(12).font(bold()))
+            .padding([5, 14])
+            .style(theme::primary(theme::accent_for(false)))
+            .on_press_maybe((!projects.is_empty()).then_some(Msg::New)),
     ]
     .spacing(10)
     .align_y(iced::Alignment::Center);
@@ -137,11 +256,173 @@ pub fn view<'a>(
     .spacing(10)
     .max_width(MAX_W);
 
-    container(page)
+    let page = container(page)
         .padding(12)
         .center_x(Length::Fill)
         .height(Length::Fill)
-        .style(theme::ground)
+        .style(theme::ground);
+
+    // Always two layers, card or not: the agenda's scroll offset lives in
+    // the widget tree, and a wrapper that comes and goes would reset it
+    // each time the card opens.
+    let card: Element<'a, Msg> = match &state.editor {
+        Some(editor) => iced::widget::stack![
+            widgets::backdrop(Msg::CancelEdit),
+            container(iced::widget::opaque(editor_card(editor, &projects, now)))
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+        ]
+        .into(),
+        None => iced::widget::Space::new().into(),
+    };
+    iced::widget::stack![page, card].into()
+}
+
+fn editor_card<'a>(
+    editor: &'a Editor,
+    projects: &[Project<'a>],
+    now: NaiveDateTime,
+) -> Element<'a, Msg> {
+    let today = now.date();
+    let mut choices: Vec<Choice> = projects
+        .iter()
+        .map(|project| Choice {
+            key: project.key.clone(),
+            name: project.name.to_string(),
+        })
+        .collect();
+    // A task of a project that is not open here keeps it unless changed.
+    if !choices.iter().any(|choice| choice.key == editor.project) {
+        choices.push(Choice {
+            key: editor.project.clone(),
+            name: name_from_key(&editor.project).to_string(),
+        });
+    }
+    let chosen = choices
+        .iter()
+        .find(|choice| choice.key == editor.project)
+        .cloned();
+    let remote = projects
+        .iter()
+        .find(|project| project.key == editor.project)
+        .map_or_else(|| editor.project.starts_with("ssh://"), |p| p.remote);
+    let accent = theme::accent_for(remote);
+
+    let caption = |label: &'static str| {
+        text(label)
+            .size(11.5)
+            .font(bold())
+            .color(pal().text_secondary)
+    };
+    let field = |placeholder: &'static str, value: &'a str, on_input: fn(String) -> Msg| {
+        text_input(placeholder, value)
+            .on_input(on_input)
+            .on_submit(Msg::Submit)
+            .style(theme::input(accent))
+            .padding([8, 14])
+            .size(13)
+    };
+    let quick = |label: &'static str, days: u32| {
+        button(text(label).size(11.5))
+            .padding([4, 10])
+            .style(theme::pill_button(accent))
+            .on_press(Msg::Quick(days))
+    };
+
+    // What the typed date is taken to mean, said back before Save.
+    let parsed_date = due::parse_date(&editor.date, today);
+    let understood = match parsed_date {
+        Some(date) => text(format!(
+            "{} \u{b7} {}",
+            due::day_label(date, today),
+            due::relative_label(date, due::parse_time(&editor.time), now),
+        ))
+        .color(pal().text_secondary),
+        // The placeholder already lists what can be typed.
+        None if editor.date.trim().is_empty() => text(""),
+        None => text("Not a date yet").color(pal().dim),
+    }
+    .size(11.5);
+
+    let mut card = column![
+        text(if editor.id.is_some() {
+            "Edit task"
+        } else {
+            "New task"
+        })
+        .size(16)
+        .font(bold()),
+        column![
+            caption("Title"),
+            field("What needs doing", &editor.title, Msg::Title).id(title_input()),
+        ]
+        .spacing(6),
+        column![
+            caption("Project"),
+            pick_list(choices, chosen, Msg::Project)
+                .text_size(13)
+                .padding([7, 12])
+                .width(Length::Fill),
+        ]
+        .spacing(6),
+        column![
+            caption("Date"),
+            field("18.12, 18 dec, fri, tomorrow, +3d", &editor.date, Msg::Date),
+            row![
+                quick("Today", 0),
+                quick("Tomorrow", 1),
+                quick("+1 week", 7),
+                iced::widget::space::horizontal(),
+                understood,
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
+        ]
+        .spacing(6),
+        column![
+            caption("Time (optional)"),
+            field("e.g. 16:00", &editor.time, Msg::Time),
+            text("With a time, you are reminded when it is due.")
+                .size(11.5)
+                .color(pal().dim),
+        ]
+        .spacing(6),
+    ]
+    .spacing(14)
+    .width(400);
+    if let Some(error) = editor.error {
+        card = card.push(text(error).size(12).color(CRASHED));
+    }
+    let mut actions = row![].spacing(8).align_y(iced::Alignment::Center);
+    if editor.id.is_some() {
+        actions = actions.push(
+            button(text("Delete").size(12))
+                .padding([7, 16])
+                .style(theme::pill_intent(CRASHED, CRASHED))
+                .on_press(Msg::Delete),
+        );
+    }
+    actions = actions
+        .push(iced::widget::space::horizontal())
+        .push(
+            button(text("Cancel").size(12))
+                .padding([7, 16])
+                .style(theme::pill_button(pal().text_secondary))
+                .on_press(Msg::CancelEdit),
+        )
+        .push(
+            button(
+                text(if editor.id.is_some() { "Save" } else { "Add" })
+                    .size(12)
+                    .font(bold()),
+            )
+            .padding([7, 16])
+            .style(theme::primary(accent))
+            .on_press(Msg::Submit),
+        );
+    container(card.push(actions))
+        .padding(24)
+        .style(theme::form_card)
         .into()
 }
 
@@ -296,7 +577,7 @@ fn task_row<'a>(
             .color(if late { CRASHED } else { pal().dim })
     };
 
-    container(
+    button(
         row![
             checkbox(done)
                 .size(16)
@@ -329,6 +610,8 @@ fn task_row<'a>(
     )
     .padding([7, 10])
     .width(Length::Fill)
+    .style(theme::process_row(accent, false))
+    .on_press(Msg::Edit(id.to_string()))
     .into()
 }
 
@@ -342,6 +625,60 @@ mod tests {
         assert_eq!(summary((1, 0)), "1 overdue");
         assert_eq!(summary((0, 2)), "2 due today");
         assert_eq!(summary((1, 2)), "1 overdue \u{b7} 2 due today");
+    }
+
+    #[test]
+    fn the_editor_refuses_what_it_cannot_store() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let mut editor = Editor::new(String::from("/p"));
+        assert_eq!(editor.checked(today), Err("A title is required."));
+        editor.edit(Msg::Title(String::from("Release")), today);
+        assert_eq!(editor.checked(today), Err("A date is required."));
+        editor.edit(Msg::Date(String::from("someday")), today);
+        assert!(editor.checked(today).is_err());
+        editor.edit(Msg::Quick(1), today);
+        assert_eq!(editor.date, "11 Dec 2026");
+        assert_eq!(
+            editor.checked(today),
+            Ok((NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(), None))
+        );
+        editor.edit(Msg::Time(String::from("quarter past")), today);
+        assert!(editor.checked(today).is_err());
+        editor.edit(Msg::Time(String::from("4pm")), today);
+        assert_eq!(
+            editor.checked(today).map(|(_, time)| time),
+            Ok(NaiveTime::from_hms_opt(16, 0, 0))
+        );
+    }
+
+    #[test]
+    fn editing_a_field_clears_the_refusal() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let mut editor = Editor::new(String::from("/p"));
+        editor.error = Some("A title is required.");
+        editor.edit(Msg::Title(String::from("x")), today);
+        assert_eq!(editor.error, None);
+    }
+
+    #[test]
+    fn an_opened_task_shows_what_it_stores() {
+        let task = Task {
+            project: String::from("/p"),
+            title: String::from("Release 2.6"),
+            date: String::from("2026-12-14"),
+            time: Some(String::from("09:00")),
+            done: None,
+        };
+        let editor = Editor::of("a1", &task);
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        assert_eq!(
+            (editor.date.as_str(), editor.time.as_str()),
+            ("14 Dec 2026", "09:00")
+        );
+        assert_eq!(
+            editor.checked(today),
+            Ok((task.day().unwrap(), task.clock()))
+        );
     }
 
     #[test]

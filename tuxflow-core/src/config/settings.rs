@@ -68,6 +68,8 @@ pub struct NotificationSettings {
     pub on_auto_restart: bool,
     pub on_file_watch_restart: bool,
     pub on_process_finish: bool,
+    /// A scheduled task with a time came due.
+    pub on_task_due: bool,
     pub on_agent_idle: bool,
     pub on_agent_idle_silence_fallback: bool,
     pub agent_idle_silence_seconds: u32,
@@ -203,6 +205,7 @@ impl Default for NotificationSettings {
             on_auto_restart: true,
             on_file_watch_restart: false,
             on_process_finish: true,
+            on_task_due: true,
             on_agent_idle: true,
             on_agent_idle_silence_fallback: false,
             agent_idle_silence_seconds: 20,

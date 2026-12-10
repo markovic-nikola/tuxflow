@@ -172,7 +172,7 @@ pub fn summary((late, today): (usize, usize)) -> String {
 
 /// A project that is not open on this machine still has a name worth
 /// showing: the schedule syncs, the project list need not match.
-fn name_from_key(key: &str) -> &str {
+pub fn name_from_key(key: &str) -> &str {
     key.trim_end_matches('/')
         .rsplit('/')
         .next()

@@ -116,6 +116,7 @@ pub enum Msg {
     NotifyRestart(bool),
     NotifyFileWatch(bool),
     NotifyFinish(bool),
+    NotifyTaskDue(bool),
     NotifyAgentIdle(bool),
     NotifySilenceFallback(bool),
     IdleThreshold(u32),
@@ -484,6 +485,12 @@ fn page_notifications<'a>(state: &'a State, s: &'a AppSettings) -> iced::widget:
                     "Notify when a process exits on its own",
                     n.on_process_finish,
                     Msg::NotifyFinish,
+                ),
+                switch_row(
+                    "Task Due",
+                    "Notify when a scheduled task with a time comes due",
+                    n.on_task_due,
+                    Msg::NotifyTaskDue,
                 ),
                 switch_row(
                     "Agent Idle",

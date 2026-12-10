@@ -147,6 +147,8 @@ pub enum NotificationKind {
     Test,
     /// A file change triggered a restart — routine, the chosen sound.
     FileWatchRestart,
+    /// A scheduled task's time came — the chosen sound.
+    TaskDue,
     /// A process ended cleanly.
     Finish,
     /// A process died with a non-zero exit.
@@ -168,7 +170,8 @@ impl NotificationKind {
         match self {
             NotificationKind::AgentIdle
             | NotificationKind::Test
-            | NotificationKind::FileWatchRestart => None,
+            | NotificationKind::FileWatchRestart
+            | NotificationKind::TaskDue => None,
             NotificationKind::Finish => Some(Cue::Success),
             NotificationKind::Crash => Some(Cue::Error),
             NotificationKind::AutoRestart

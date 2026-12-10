@@ -88,6 +88,10 @@ const MCP_HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 /// How often each host is asked which TuxFlow sessions are alive, so one
 /// started there (the phone picker) shows up running without a relaunch.
 const SESSIONS_POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// How often the schedule looks at the clock (and at its file): the most
+/// a reminder runs late, and how soon a task synced in from another
+/// machine shows up.
+const SCHEDULE_TICK: Duration = Duration::from_secs(30);
 /// How long a status-chip fetch may stay "in flight" before the next
 /// fetch tick ignores it. Core kills a git call at `GIT_TIMEOUT`, so a
 /// guard this old belongs to a report that was lost, not one still due.
@@ -660,6 +664,10 @@ struct App {
     /// bar word it, by project id. Kept with the counts: the sidebar is
     /// redrawn up to 20 times a second and must not sort tasks each time.
     schedule_hints: HashMap<u64, DueHint>,
+    /// Up to when reminders have been given. Apart from `now_local`, which
+    /// every change to the schedule moves: only the tick moves this one,
+    /// so a task falling due between two ticks is never stepped over.
+    schedule_reminded: due::NaiveDateTime,
     /// Projects whose one-click status-bar sync (fetch + ff-pull + push)
     /// is still owed something, by project id: the sync command itself,
     /// and then the settle window until the follow-up poll the sync
@@ -1022,6 +1030,8 @@ enum Event {
     /// Open the schedule, on one project's tasks when given its id.
     OpenSchedule(Option<u64>),
     ScheduleMsg(schedule_view::Msg),
+    /// The schedule's look at the clock, every [`SCHEDULE_TICK`].
+    ScheduleTick,
     ToggleSidebar,
     ToggleFilter,
     FilterInput(String),
@@ -1454,6 +1464,7 @@ impl App {
             now_local: due::now_local(),
             schedule_counts: (0, 0),
             schedule_hints: HashMap::new(),
+            schedule_reminded: due::now_local(),
             git_syncing: std::collections::HashSet::new(),
             hold_relays: HashMap::new(),
             clip_priming: std::collections::HashSet::new(),
@@ -1600,6 +1611,9 @@ impl App {
             tokio::time::sleep(SESSIONS_POLL_INTERVAL),
             |_| Event::SessionsTick,
         ));
+        tasks.push(Task::perform(tokio::time::sleep(SCHEDULE_TICK), |_| {
+            Event::ScheduleTick
+        }));
         tasks.push(Task::perform(tokio::time::sleep(USAGE_FIRST_READ), |_| {
             Event::UsageTick
         }));
@@ -2957,6 +2971,38 @@ impl App {
         row![icon, label]
             .spacing(9)
             .align_y(iced::Alignment::Center)
+    }
+
+    /// Notify for every timed task that came due since the last tick.
+    /// The sleep between ticks does not run while the machine is
+    /// suspended, so the comparison is on the wall clock: what fell due
+    /// overnight is announced on waking. Not gated on window focus —
+    /// nothing on screen interrupts for a task.
+    fn remind_due_tasks(&mut self) {
+        let (prev, now) = (self.schedule_reminded, self.now_local);
+        // Forward only: when the clock is set back (the repeated hour in
+        // autumn) the same times pass twice.
+        if now <= prev {
+            return;
+        }
+        self.schedule_reminded = now;
+        let ns = &self.settings.notifications;
+        if !ns.on_task_due {
+            return;
+        }
+        for task in self.schedule.came_due(prev, now) {
+            let project = self.projects.iter().find(|p| p.key() == task.project);
+            notify::task_due(
+                ns,
+                project.map_or_else(
+                    || schedule_view::name_from_key(&task.project),
+                    |p| p.name.as_str(),
+                ),
+                &task.title,
+                task.time.as_deref().unwrap_or_default(),
+                project.and_then(|p| p.icon.as_deref()),
+            );
+        }
     }
 
     /// Show the agenda, on one project's tasks when `filter` is its key.
@@ -5618,6 +5664,17 @@ impl App {
                 self.open_schedule(filter)
             }
             Event::ScheduleMsg(msg) => self.handle_schedule(msg),
+            Event::ScheduleTick => {
+                self.schedule_changed();
+                // A sync tool wrote the file: tasks added on another
+                // machine are due here too.
+                if self.schedule.changed_on_disk() {
+                    self.schedule.reload();
+                    self.schedule_changed();
+                }
+                self.remind_due_tasks();
+                Task::perform(tokio::time::sleep(SCHEDULE_TICK), |_| Event::ScheduleTick)
+            }
             Event::ToggleSidebar => self.set_sidebar(!self.sidebar_visible),
             Event::ToggleFilter => self.toggle_filter(),
             Event::FilterInput(query) => {
@@ -10543,6 +10600,7 @@ impl App {
             Msg::NotifyRestart(v) => self.settings.notifications.on_auto_restart = v,
             Msg::NotifyFileWatch(v) => self.settings.notifications.on_file_watch_restart = v,
             Msg::NotifyFinish(v) => self.settings.notifications.on_process_finish = v,
+            Msg::NotifyTaskDue(v) => self.settings.notifications.on_task_due = v,
             Msg::NotifyAgentIdle(v) => self.settings.notifications.on_agent_idle = v,
             Msg::NotifySilenceFallback(v) => {
                 self.settings.notifications.on_agent_idle_silence_fallback = v;

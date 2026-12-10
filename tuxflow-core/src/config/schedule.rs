@@ -294,6 +294,20 @@ impl Schedule {
             .map(|(id, task)| (id.as_str(), task))
     }
 
+    /// Open tasks whose time passed between two looks at the clock — the
+    /// ones to remind about now. Only tasks with a time: one due "some
+    /// time that day" has no moment to interrupt at.
+    pub fn came_due(&self, prev: NaiveDateTime, now: NaiveDateTime) -> Vec<&Task> {
+        self.tasks
+            .values()
+            .filter(|task| !task.is_done())
+            .filter(|task| match (task.day(), task.clock()) {
+                (Some(day), Some(clock)) => due::came_due(prev, now, day, clock),
+                _ => false,
+            })
+            .collect()
+    }
+
     /// The task a project's card should mention, if any: its next one,
     /// once that is overdue or no more than [`HINT_DAYS`] away.
     pub fn hint_for(&self, key: &str, today: NaiveDate) -> Option<&Task> {
@@ -492,6 +506,27 @@ mod tests {
             .map(|(_, t)| t.title.as_str())
             .collect();
         assert_eq!(titles, ["Overdue", "Today, any time", "Next week"]);
+    }
+
+    #[test]
+    fn reminders_are_for_open_timed_tasks_whose_time_just_passed() {
+        let (_dir, path) = file();
+        let mut schedule = Schedule::load_from(&path, today());
+        schedule.add("/p", "At three", day(10), Some(at(15, 0)));
+        schedule.add("/p", "At four", day(10), Some(at(16, 0)));
+        schedule.add("/p", "Some time today", day(10), None);
+        let done = schedule.add("/p", "At three, done", day(10), Some(at(15, 0)));
+        schedule.set_done(&done, true);
+        let between = |from: NaiveTime, to: NaiveTime| -> Vec<&str> {
+            schedule
+                .came_due(today().and_time(from), today().and_time(to))
+                .iter()
+                .map(|task| task.title.as_str())
+                .collect()
+        };
+        assert_eq!(between(at(14, 59), at(15, 0)), ["At three"]);
+        assert!(between(at(15, 0), at(15, 1)).is_empty());
+        assert_eq!(between(at(14, 0), at(17, 0)).len(), 2);
     }
 
     #[test]

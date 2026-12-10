@@ -379,6 +379,27 @@ pub fn finish(
     );
 }
 
+/// A scheduled task's time came. Names no process, so a click only
+/// brings the window forward — where the header's dot and the project's
+/// card say what is due.
+pub fn task_due(
+    ns: &NotificationSettings,
+    project: &str,
+    title: &str,
+    time: &str,
+    icon: Option<&Path>,
+) {
+    send(
+        ns,
+        NotificationKind::TaskDue,
+        project,
+        &format!("{title} \u{b7} due {time}"),
+        icon,
+        None,
+        None,
+    );
+}
+
 /// An agent finished its turn or needs the user — GTK's `notify_agent_idle`,
 /// fired by Claude's hooks, else the terminal bell or the silence fallback;
 /// `detail` says which ("waiting for input" when only the bell knows). Carries

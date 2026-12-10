@@ -5086,6 +5086,7 @@ dependencies = [
 name = "tuxflow-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dirs",
  "glob",
  "log",

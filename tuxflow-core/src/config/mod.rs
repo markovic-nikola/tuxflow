@@ -5,6 +5,7 @@ pub mod loader;
 pub mod palette;
 pub mod persist;
 pub mod projects;
+pub mod schedule;
 pub mod schema;
 pub mod settings;
 pub mod ssh;

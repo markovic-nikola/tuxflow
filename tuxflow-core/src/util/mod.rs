@@ -2,6 +2,7 @@ pub mod activity;
 pub mod agent_stall;
 pub mod agents;
 pub mod banner;
+pub mod due;
 pub mod editor;
 pub mod icon_detector;
 pub mod port_detector;

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::persist::{Baseline, read_toml, save_merged};
+use crate::config::persist::{Baseline, config_file, read_toml, save_merged};
 use crate::config::schema::ProcessConfig;
 
 /// Keys moved to `config::state`, dropped from the file on save.
@@ -59,10 +59,7 @@ pub struct SavedProjects {
 
 impl SavedProjects {
     fn config_path() -> PathBuf {
-        let config_dir = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("~/.config"))
-            .join("tuxflow");
-        config_dir.join("projects.toml")
+        config_file("projects.toml")
     }
 
     pub fn load() -> Self {

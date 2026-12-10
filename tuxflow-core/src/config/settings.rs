@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::keybindings::KeybindingsSettings;
-use super::persist::{Baseline, read_toml, save_merged};
+use super::persist::{Baseline, config_file, read_toml, save_merged};
 use super::state::WindowSettings;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -251,10 +251,7 @@ impl Default for IntegrationSettings {
 
 impl AppSettings {
     fn config_path() -> PathBuf {
-        let config_dir = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("~/.config"))
-            .join("tuxflow");
-        config_dir.join("settings.toml")
+        config_file("settings.toml")
     }
 
     pub fn load() -> Self {

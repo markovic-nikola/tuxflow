@@ -11,11 +11,19 @@
 //! changed since it loaded are applied, onto the file as it is now.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
+
+/// Where a synced file lives: `~/.config/tuxflow/<name>`.
+pub fn config_file(name: &str) -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("~/.config"))
+        .join("tuxflow")
+        .join(name)
+}
 
 /// Parse `path`, or `None` when it is absent, unreadable or malformed (the
 /// last two are logged). `what` names the file in the log.

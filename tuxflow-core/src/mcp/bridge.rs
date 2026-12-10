@@ -135,6 +135,25 @@ pub enum McpCommand {
         path: String,
         reply: oneshot::Sender<CommandResult>,
     },
+    /// The project's scheduled tasks (`mcp::tasks`). Answered with the
+    /// list itself rather than a message.
+    ListTasks {
+        include_done: bool,
+        reply: oneshot::Sender<crate::mcp::tasks::TaskList>,
+    },
+    /// Add a task to the project's schedule; `date` and `time` as the
+    /// agent wrote them, read on the user's machine.
+    AddTask {
+        title: String,
+        date: String,
+        time: Option<String>,
+        reply: oneshot::Sender<CommandResult>,
+    },
+    /// Tick off the project's task with this id.
+    CompleteTask {
+        id: String,
+        reply: oneshot::Sender<CommandResult>,
+    },
     /// A Claude Code hook's report on agent `name` (`mcp::agent_hooks`);
     /// `None` for a hook whose event changes nothing. No reply: the hook
     /// has already hung up.

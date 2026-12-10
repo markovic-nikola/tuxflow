@@ -11094,6 +11094,87 @@ impl App {
                     self.show_toast(Toast::copied(&name, chars)),
                 ]);
             }
+            McpCommand::ListTasks {
+                include_done,
+                reply,
+            } => {
+                // A closed project answers with an empty list.
+                let list = self.project_index(project).map(|pidx| {
+                    self.schedule_changed();
+                    tuxflow_core::mcp::tasks::list(
+                        &self.schedule,
+                        &self.projects[pidx].key(),
+                        include_done,
+                        self.now_local,
+                    )
+                });
+                let _ = reply.send(list.unwrap_or_default());
+                return Task::none();
+            }
+            McpCommand::AddTask {
+                title,
+                date,
+                time,
+                reply,
+            } => {
+                let Some(pidx) = self.project_index(project) else {
+                    let _ = reply.send(CommandResult::Error("Project is closed".into()));
+                    return Task::none();
+                };
+                let (key, name) = (self.projects[pidx].key(), self.projects[pidx].name.clone());
+                self.schedule_changed();
+                let added = tuxflow_core::mcp::tasks::add(
+                    &mut self.schedule,
+                    &key,
+                    &title,
+                    &date,
+                    time.as_deref(),
+                    self.now_local,
+                );
+                self.schedule_changed();
+                return match added {
+                    Ok(added) => {
+                        log::info!("MCP: task '{}' added to '{name}'", added.title);
+                        let _ = reply.send(CommandResult::Ok(format!(
+                            "Added for {} (id {})",
+                            added.when, added.id
+                        )));
+                        // Never silently: a task nobody saw arrive is a
+                        // reminder nobody expects.
+                        self.show_toast(Toast::task(
+                            "Agent scheduled a task",
+                            format!("{} \u{b7} {} \u{b7} {name}", added.title, added.when),
+                        ))
+                    }
+                    Err(why) => {
+                        let _ = reply.send(CommandResult::Error(why));
+                        Task::none()
+                    }
+                };
+            }
+            McpCommand::CompleteTask { id, reply } => {
+                let Some(pidx) = self.project_index(project) else {
+                    let _ = reply.send(CommandResult::Error("Project is closed".into()));
+                    return Task::none();
+                };
+                let (key, name) = (self.projects[pidx].key(), self.projects[pidx].name.clone());
+                let done = tuxflow_core::mcp::tasks::complete(&mut self.schedule, &key, &id);
+                self.schedule_changed();
+                return match done {
+                    Ok(title) => {
+                        log::info!("MCP: task '{title}' ticked off in '{name}'");
+                        let _ = reply.send(CommandResult::Ok(format!("Marked done: {title}")));
+                        self.show_toast(Toast::task(
+                            "Agent ticked off a task",
+                            format!("{title} \u{b7} {name}"),
+                        ))
+                    }
+                    Err(why) => {
+                        let _ = reply.send(CommandResult::Error(why));
+                        Task::none()
+                    }
+                };
+            }
             McpCommand::SendFile { path, reply } => {
                 let Some(pidx) = self.project_index(project) else {
                     let _ = reply.send(CommandResult::Error("Project is closed".into()));
@@ -11372,6 +11453,16 @@ impl Toast {
             title: format!("{name} from {project}"),
             detail: home_relative(&path),
             file: Some(path),
+        }
+    }
+
+    /// The schedule changed at an agent's hand.
+    fn task(title: &str, detail: String) -> Self {
+        Toast {
+            id: 0,
+            title: title.into(),
+            detail,
+            file: None,
         }
     }
 

@@ -238,6 +238,95 @@ fn clipboard_and_file_calls_reach_the_ui_with_their_payload() {
     handle.stop();
 }
 
+/// The schedule tools: arguments reach the UI as the agent wrote them (the
+/// date is read there, on the user's clock), the list comes back as
+/// structured content, and the UI's refusal is what the agent reads.
+#[test]
+fn schedule_calls_reach_the_ui_and_its_answers_come_back() {
+    use tuxflow_core::mcp::tasks::{TaskInfo, TaskList};
+
+    let (handle, mut rx) = server("tasks");
+    let stream = UnixStream::connect(handle.socket_path()).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut writer = stream;
+    handshake(&mut writer, &mut reader);
+
+    let ui = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            match rx.blocking_recv() {
+                Some(McpCommand::ListTasks {
+                    include_done,
+                    reply,
+                }) => {
+                    let _ = reply.send(TaskList {
+                        today: "2026-12-10".into(),
+                        tasks: vec![TaskInfo {
+                            id: "a1".into(),
+                            title: "Release 2.6".into(),
+                            date: "2026-12-14".into(),
+                            time: Some("09:00".into()),
+                            done: false,
+                            overdue: false,
+                        }],
+                    });
+                    seen.push(format!("list:{include_done}"));
+                }
+                Some(McpCommand::AddTask {
+                    title,
+                    date,
+                    time,
+                    reply,
+                }) => {
+                    let _ = reply.send(CommandResult::Ok("Added for Fri 11 Dec".into()));
+                    seen.push(format!("add:{title}|{date}|{time:?}"));
+                }
+                Some(McpCommand::CompleteTask { id, reply }) => {
+                    let _ = reply.send(CommandResult::Error("No task with that id".into()));
+                    seen.push(format!("done:{id}"));
+                }
+                other => panic!("unexpected command: {}", other.is_some()),
+            }
+        }
+        seen
+    });
+
+    let listed = call(
+        &mut writer,
+        &mut reader,
+        2,
+        "tools/call",
+        json!({"name": "list_tasks", "arguments": {}}),
+    );
+    let list = tool_result(&listed);
+    assert_eq!(list["today"], "2026-12-10", "{listed}");
+    assert_eq!(list["tasks"][0]["title"], "Release 2.6");
+    assert_eq!(list["tasks"][0]["time"], "09:00");
+
+    let added = call(
+        &mut writer,
+        &mut reader,
+        3,
+        "tools/call",
+        json!({"name": "add_task", "arguments": {"title": "Ship", "date": "tomorrow"}}),
+    );
+    assert_eq!(tool_result(&added)["message"], "Added for Fri 11 Dec");
+
+    let done = call(
+        &mut writer,
+        &mut reader,
+        4,
+        "tools/call",
+        json!({"name": "complete_task", "arguments": {"id": "zz"}}),
+    );
+    assert_eq!(tool_result(&done)["success"], false);
+    assert_eq!(
+        ui.join().unwrap(),
+        ["list:false", "add:Ship|tomorrow|None", "done:zz"]
+    );
+    handle.stop();
+}
+
 /// Newer clients open with `server/discover` and fall back to `initialize`
 /// on "method not found". rmcp closes the connection on it instead, so the
 /// server answers the probe itself and the SAME connection still serves.

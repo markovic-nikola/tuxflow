@@ -13,6 +13,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 
 use crate::mcp::bridge::{CommandResult, McpBridge, McpCommand, ProcessSnapshot};
+use crate::mcp::tasks::TaskList;
 
 // --- Output types ---
 
@@ -108,6 +109,30 @@ pub struct SendFileParams {
     /// Path of the file on the machine you run on: absolute, ~/…, or
     /// relative to the project directory
     pub path: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct ListTasksParams {
+    /// Also return tasks already ticked off (default: false)
+    pub include_done: Option<bool>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct AddTaskParams {
+    /// What needs doing, in a few words
+    pub title: String,
+    /// The day it is due: YYYY-MM-DD, or today, tomorrow, a weekday (fri),
+    /// +3d, +2w — read in the user's time zone
+    pub date: String,
+    /// Optional time of day, HH:MM (24-hour). With a time the user gets a
+    /// desktop reminder when it comes; leave it out for "some time that day"
+    pub time: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct TaskIdParam {
+    /// The task's id, from list_tasks
+    pub id: String,
 }
 
 // --- Server ---
@@ -332,6 +357,65 @@ impl TuxFlowMcpServer {
         })
         .await
     }
+
+    #[tool(
+        description = "List this project's scheduled tasks from the user's TuxFlow schedule \
+                       (things to do on a date: a release, a renewal, a follow-up), earliest \
+                       first, with today's date as the user's clock has it. Call it when the \
+                       user asks what is planned, due or overdue for this project."
+    )]
+    async fn list_tasks(
+        &self,
+        Parameters(params): Parameters<ListTasksParams>,
+    ) -> Result<Json<TaskList>, String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.bridge
+            .command_tx
+            .send(McpCommand::ListTasks {
+                include_done: params.include_done.unwrap_or(false),
+                reply,
+            })
+            .map_err(|_| "TuxFlow is not running".to_string())?;
+        answer
+            .await
+            .map(Json)
+            .map_err(|_| "Command channel closed".to_string())
+    }
+
+    #[tool(
+        description = "Add a dated task for this project to the user's TuxFlow schedule. Use it \
+                       when the user asks to be reminded of something, to schedule or plan it \
+                       for a day, or names a date something must happen by. Do not add tasks on \
+                       your own initiative. The reply says which day was understood; the user \
+                       sees a short note that the task was added."
+    )]
+    async fn add_task(
+        &self,
+        Parameters(params): Parameters<AddTaskParams>,
+    ) -> Result<Json<ActionResult>, String> {
+        self.ask_ui(|reply| McpCommand::AddTask {
+            title: params.title,
+            date: params.date,
+            time: params.time,
+            reply,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Tick off one of this project's scheduled tasks by id (from list_tasks). \
+                       Only when the user says it is done, or asked you to do it and you have."
+    )]
+    async fn complete_task(
+        &self,
+        Parameters(params): Parameters<TaskIdParam>,
+    ) -> Result<Json<ActionResult>, String> {
+        self.ask_ui(|reply| McpCommand::CompleteTask {
+            id: params.id,
+            reply,
+        })
+        .await
+    }
 }
 
 #[tool_handler]
@@ -358,7 +442,10 @@ impl ServerHandler for TuxFlowMcpServer {
              project is remote: copy_to_clipboard puts text on their clipboard (use it when \
              they ask you to copy something or to write text they will paste elsewhere), and \
              send_file delivers a file you produced to their Downloads folder (create such a \
-             file under /tmp unless it belongs in the project). Resources: tuxflow://processes, tuxflow://logs/{name}, tuxflow://config."
+             file under /tmp unless it belongs in the project). The user also keeps a \
+             schedule of dated tasks per project: list_tasks reads this project's, add_task \
+             adds one when they ask to be reminded or to plan something for a day, and \
+             complete_task ticks one off. Resources: tuxflow://processes, tuxflow://logs/{name}, tuxflow://config."
                 .into(),
         );
         info

@@ -32,6 +32,9 @@ use crate::util::due::{self, DATE_FORMAT, TIME_FORMAT};
 /// another machine can still be found by hand.
 pub const DONE_KEPT_DAYS: i64 = 30;
 
+/// How many days ahead a task starts to show on its project's card.
+pub const HINT_DAYS: i64 = 7;
+
 /// One task. Every field defaults, because the merge can leave a table
 /// holding only the fields one machine touched after another deleted the
 /// task — a required field there would fail the WHOLE file's parse and
@@ -291,6 +294,14 @@ impl Schedule {
             .map(|(id, task)| (id.as_str(), task))
     }
 
+    /// The task a project's card should mention, if any: its next one,
+    /// once that is overdue or no more than [`HINT_DAYS`] away.
+    pub fn hint_for(&self, key: &str, today: NaiveDate) -> Option<&Task> {
+        let (_, task) = self.next_for(key)?;
+        let near = (task.day()? - today).num_days() <= HINT_DAYS;
+        near.then_some(task)
+    }
+
     /// Open tasks that are late, and open tasks due today that are not.
     pub fn counts(&self, now: NaiveDateTime) -> (usize, usize) {
         let open = || self.tasks.values().filter(|task| !task.is_done());
@@ -481,6 +492,26 @@ mod tests {
             .map(|(_, t)| t.title.as_str())
             .collect();
         assert_eq!(titles, ["Overdue", "Today, any time", "Next week"]);
+    }
+
+    #[test]
+    fn a_card_mentions_only_what_is_near() {
+        let (_dir, path) = file();
+        let mut schedule = Schedule::load_from(&path, today());
+        schedule.add("/far", "In two weeks", day(24), None);
+        schedule.add("/near", "In a week", day(17), None);
+        schedule.add("/late", "Last week", day(3), None);
+        let done = schedule.add("/done", "Finished", day(10), None);
+        schedule.set_done(&done, true);
+        let title = |key| {
+            schedule
+                .hint_for(key, today())
+                .map(|task| task.title.as_str())
+        };
+        assert_eq!(title("/far"), None);
+        assert_eq!(title("/near"), Some("In a week"));
+        assert_eq!(title("/late"), Some("Last week"));
+        assert_eq!(title("/done"), None);
     }
 
     #[test]

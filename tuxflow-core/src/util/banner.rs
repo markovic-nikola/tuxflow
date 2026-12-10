@@ -83,7 +83,7 @@ pub fn run_separator(cols: usize, label: &str) -> String {
 
 /// Truncate on a CHARACTER boundary — `String::truncate` panics mid-glyph,
 /// and a command line is exactly where a non-ASCII byte turns up.
-fn ellipsize(s: &str, max: usize) -> String {
+pub fn ellipsize(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }

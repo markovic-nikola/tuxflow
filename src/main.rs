@@ -656,6 +656,10 @@ struct App {
     /// (overdue, due today) over every project — the header button's dot
     /// and tooltip. Kept by [`App::schedule_changed`].
     schedule_counts: (usize, usize),
+    /// Each project's next due task as its sidebar card and the status
+    /// bar word it, by project id. Kept with the counts: the sidebar is
+    /// redrawn up to 20 times a second and must not sort tasks each time.
+    schedule_hints: HashMap<u64, DueHint>,
     /// Projects whose one-click status-bar sync (fetch + ff-pull + push)
     /// is still owed something, by project id: the sync command itself,
     /// and then the settle window until the follow-up poll the sync
@@ -1449,6 +1453,7 @@ impl App {
             schedule_ui: None,
             now_local: due::now_local(),
             schedule_counts: (0, 0),
+            schedule_hints: HashMap::new(),
             git_syncing: std::collections::HashSet::new(),
             hold_relays: HashMap::new(),
             clip_priming: std::collections::HashSet::new(),
@@ -2890,6 +2895,68 @@ impl App {
         self.now_local = due::now_local();
         self.schedule.set_today(self.now_local.date());
         self.schedule_counts = self.schedule.counts(self.now_local);
+        let now = self.now_local;
+        self.schedule_hints = self
+            .projects
+            .iter()
+            .filter_map(|project| {
+                let task = self.schedule.hint_for(&project.key(), now.date())?;
+                let day = task.day()?;
+                let tone = if task.is_late(now) {
+                    DueTone::Late
+                } else if day == now.date() {
+                    DueTone::Today
+                } else {
+                    DueTone::Soon
+                };
+                let line = format!(
+                    "{} \u{b7} {}",
+                    due::hint_label(day, task.clock(), now),
+                    task.title
+                );
+                Some((project.id, DueHint { line, tone }))
+            })
+            .collect();
+    }
+
+    /// A project card's title: the avatar, the name and — while a task is
+    /// near — its next due task under the name. One drawing for the card
+    /// and for its drag ghost, so the ghost's text stays exactly over the
+    /// card's. `live` is false on the ghost: a button there would take the
+    /// release the drop is waiting for.
+    fn project_title<'a>(
+        &'a self,
+        project: &'a ProjectState,
+        icon: Element<'a, Event>,
+        ink: iced::Color,
+        lifted: bool,
+        live: bool,
+    ) -> iced::widget::Row<'a, Event> {
+        let mut label = column![clipped_label(
+            text(&project.name).size(13).font(bold()).color(ink)
+        )];
+        if let Some(hint) = self.schedule_hints.get(&project.id) {
+            let tone = match hint.tone {
+                DueTone::Late => CRASHED,
+                DueTone::Today => accent_for(project.location.is_remote()),
+                DueTone::Soon => pal().dim,
+            };
+            let tone = if lifted {
+                theme::alpha(tone, theme::LIFTED_ALPHA)
+            } else {
+                tone
+            };
+            label = label.push(
+                button(clipped_label(text(&hint.line).size(10.5).color(tone)))
+                    .width(Length::Fill)
+                    .padding(0)
+                    .style(theme::ghost(tone))
+                    .on_press_maybe(live.then_some(Event::OpenSchedule(Some(project.id)))),
+            );
+        }
+        row![icon, label]
+            .spacing(9)
+            .align_y(iced::Alignment::Center)
     }
 
     /// Show the agenda, on one project's tasks when `filter` is its key.
@@ -8823,12 +8890,7 @@ impl App {
         } else {
             title_ink
         };
-        let mut title = row![
-            icon,
-            clipped_label(text(&project.name).size(13).font(bold()).color(title_ink)),
-        ]
-        .spacing(9)
-        .align_y(iced::Alignment::Center);
+        let mut title = self.project_title(project, icon, title_ink, lifted, true);
         if !hovered {
             let counter = format!("{}/{}", project.running(), project.entries.len());
             title = title.push(
@@ -9313,12 +9375,13 @@ impl App {
         // them keeps the ghost's text exactly over where the row's was.
         let (content, padding): (Element<'_, Event>, iced::Padding) = match drag.source.1 {
             None => (
-                row![
+                self.project_title(
+                    project,
                     widgets::avatar(project.icon.as_deref(), &project.name, accent, remote, 26.0),
-                    clipped_label(text(&project.name).size(13).font(bold()).color(pal().text)),
-                ]
-                .spacing(9)
-                .align_y(iced::Alignment::Center)
+                    pal().text,
+                    false,
+                    false,
+                )
                 .into(),
                 [2, 4].into(),
             ),
@@ -10062,6 +10125,29 @@ impl App {
                     .on_press(Event::OpenUpdateCard)
                     .into(),
                 hint.to_string(),
+                iced::widget::tooltip::Position::Top,
+            ));
+        }
+
+        // The open project's next task, once it is due today or overdue:
+        // the sidebar card says the same, but the sidebar can be hidden.
+        if let Some(project) = project
+            && let Some(hint) = self.schedule_hints.get(&project.id)
+            && hint.tone != DueTone::Soon
+        {
+            let ink = if hint.tone == DueTone::Late {
+                CRASHED
+            } else {
+                pal().text_secondary
+            };
+            bar = bar.push(text("\u{00b7}").size(11).color(pal().dim));
+            bar = bar.push(tip(
+                button(text(banner::ellipsize(&hint.line, 48)).size(11).color(ink))
+                    .padding([2, 6])
+                    .style(theme::ghost(ink))
+                    .on_press(Event::OpenSchedule(Some(project.id)))
+                    .into(),
+                String::from("Open this project's schedule"),
                 iced::widget::tooltip::Position::Top,
             ));
         }
@@ -11478,6 +11564,21 @@ fn sound_id_for_label(label: &str) -> Option<String> {
         .iter()
         .find(|b| b.label == label)
         .map(|b| b.id.to_string())
+}
+
+/// What a project's card and the status bar say of its next due task.
+struct DueHint {
+    /// "15:00 · Staging deploy".
+    line: String,
+    tone: DueTone,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DueTone {
+    Late,
+    Today,
+    /// Within the days a card looks ahead (core `schedule::HINT_DAYS`).
+    Soon,
 }
 
 /// A row label that soaks up the slack: it takes the leftover width and

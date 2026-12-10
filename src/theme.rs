@@ -15,7 +15,7 @@
 use std::sync::RwLock;
 
 use iced::gradient::Linear;
-use iced::widget::{button, container, scrollable, text_editor, text_input};
+use iced::widget::{button, checkbox, container, scrollable, text_editor, text_input};
 use iced::{Background, Border, Color, Gradient, Radians, Shadow, Theme, Vector};
 use tuxflow_core::config::palette;
 
@@ -974,6 +974,52 @@ pub fn pill_button(accent: Color) -> impl Fn(&Theme, button::Status) -> button::
         button::Status::Pressed => flat(alpha(accent, 0.22), pal().text, 99.0),
         button::Status::Disabled => flat(alpha(pal().wash, 0.03), pal().dim, 99.0),
         _ => flat(alpha(pal().wash, 0.05), pal().text_secondary, 99.0),
+    }
+}
+
+/// A pill that is one of a set (the schedule's project filter): the chosen
+/// one keeps its accent wash, the rest are [`pill_button`].
+pub fn choice_pill(
+    accent: Color,
+    selected: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        if selected {
+            flat(alpha(accent, 0.20), pal().text, 99.0)
+        } else {
+            pill_button(accent)(theme, status)
+        }
+    }
+}
+
+/// The schedule's tick box: a ring until ticked, then filled with the
+/// task's project accent — round, to set it apart from the forms'
+/// square option boxes.
+pub fn done_mark(accent: Color) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style {
+    move |_, status| {
+        let (checked, hovered) = match status {
+            checkbox::Status::Active { is_checked } => (is_checked, false),
+            checkbox::Status::Hovered { is_checked } => (is_checked, true),
+            checkbox::Status::Disabled { is_checked } => (is_checked, false),
+        };
+        checkbox::Style {
+            background: Background::Color(match (checked, hovered) {
+                (true, _) => alpha(accent, 0.85),
+                (false, true) => alpha(accent, 0.18),
+                (false, false) => Color::TRANSPARENT,
+            }),
+            icon_color: ON_ACCENT,
+            border: Border {
+                color: if checked || hovered {
+                    accent
+                } else {
+                    pal().dim
+                },
+                width: 1.5,
+                radius: 99.0.into(),
+            },
+            text_color: None,
+        }
     }
 }
 

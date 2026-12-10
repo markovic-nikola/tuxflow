@@ -19,6 +19,7 @@ mod keys;
 mod mcp;
 mod notify;
 mod processes;
+mod schedule_view;
 mod scheme;
 mod settings_ui;
 mod status_dot;
@@ -38,6 +39,7 @@ use iced::widget::{button, column, container, row, scrollable, text, text_editor
 use iced::{Element, Length, Size, Subscription, Task};
 use iced_term::{BackendCommand, SearchDirection, TerminalView};
 use tuxflow_core::config::projects::SavedProjects;
+use tuxflow_core::config::schedule::Schedule;
 use tuxflow_core::config::schema::{ProcessCategory, ProcessConfig};
 use tuxflow_core::config::ssh;
 use tuxflow_core::config::state::LocalState;
@@ -48,6 +50,7 @@ use tuxflow_core::remote::{self, ProjectLocation};
 use tuxflow_core::util::activity;
 use tuxflow_core::util::agents::{self, resume_command_for};
 use tuxflow_core::util::banner;
+use tuxflow_core::util::due;
 use tuxflow_core::util::icon_detector;
 use tuxflow_core::util::port_detector::{self, PortDetector, remap_url_port, rewrite_clicked_url};
 use tuxflow_core::util::update::{self, InstallKind, UpdateInfo};
@@ -641,6 +644,18 @@ struct App {
     /// wants the whole window, and GTK's dialog opens at the parent's
     /// full size for the same reason.
     git_ui: Option<git_view::State>,
+    /// Every project's dated tasks (core `config::schedule`), a synced
+    /// file of its own.
+    schedule: Schedule,
+    /// Schedule view state; `Some` = the main pane shows the agenda.
+    schedule_ui: Option<schedule_view::State>,
+    /// The wall clock as the schedule last read it. `view` runs every
+    /// frame and must not ask for the local time each one; what "today"
+    /// is only has to follow the clock to the minute.
+    now_local: due::NaiveDateTime,
+    /// (overdue, due today) over every project — the header button's dot
+    /// and tooltip. Kept by [`App::schedule_changed`].
+    schedule_counts: (usize, usize),
     /// Projects whose one-click status-bar sync (fetch + ff-pull + push)
     /// is still owed something, by project id: the sync command itself,
     /// and then the settle window until the follow-up poll the sync
@@ -940,6 +955,7 @@ enum PaletteAction {
     NewTerminal,
     NewSsh,
     NewProject(add_project::Kind),
+    OpenSchedule,
     /// Every project's running processes, not the active card's.
     StopAll,
     RestartAll,
@@ -995,6 +1011,12 @@ enum Event {
         actual: Option<iced::Point>,
     },
     OpenSettings,
+    /// The header's calendar button and its chord: open the schedule, or
+    /// close it when it is the view showing.
+    ToggleSchedule,
+    /// Open the schedule, on one project's tasks when given its id.
+    OpenSchedule(Option<u64>),
+    ScheduleMsg(schedule_view::Msg),
     ToggleSidebar,
     ToggleFilter,
     FilterInput(String),
@@ -1422,6 +1444,10 @@ impl App {
             app_keys: AppKeys::from_settings(&settings.keybindings),
             settings_ui: None,
             git_ui: None,
+            schedule: Schedule::load(),
+            schedule_ui: None,
+            now_local: due::now_local(),
+            schedule_counts: (0, 0),
             git_syncing: std::collections::HashSet::new(),
             hold_relays: HashMap::new(),
             clip_priming: std::collections::HashSet::new(),
@@ -1524,6 +1550,10 @@ impl App {
         }
         if std::env::var("TUXFLOW_UI").as_deref() == Ok("settings") {
             tasks.push(Task::done(Event::OpenSettings));
+        }
+        app.schedule_changed();
+        if std::env::var("TUXFLOW_UI").as_deref() == Ok("schedule") {
+            tasks.push(Task::done(Event::OpenSchedule(None)));
         }
         if std::env::var("TUXFLOW_UI").as_deref() == Ok("ssh")
             && let Some(id) = app.projects.first().map(|p| p.id)
@@ -1793,6 +1823,7 @@ impl App {
     fn full_pane_open(&self) -> bool {
         self.settings_ui.is_some()
             || self.git_ui.is_some()
+            || self.schedule_ui.is_some()
             || self.add_command.is_some()
             || self.add_ssh.is_some()
             || self.add_project.is_some()
@@ -2403,6 +2434,7 @@ impl App {
         };
         let switched = self.active != pidx;
         self.active = pidx;
+        self.schedule_ui = None;
         self.add_ssh = Some(add_ssh::State::new(project, ssh::parse_ssh_config()));
         // Mutually exclusive with the other form panes.
         self.add_command = None;
@@ -2476,6 +2508,7 @@ impl App {
         let Some(entry) = project.entries.get(index) else {
             return;
         };
+        self.schedule_ui = None;
         self.add_command = Some(ProcessForm {
             name: entry.config.name.clone(),
             command: entry.config.command.clone(),
@@ -2550,6 +2583,10 @@ impl App {
         self.projects.remove(pidx);
         self.saved.remove(&key);
         self.saved.save();
+        // Its tasks go with it — on every machine, as the project itself
+        // does through the synced project list.
+        self.schedule.forget_project(&key);
+        self.schedule_changed();
         self.state.forget(&key);
         if self.active >= self.projects.len() {
             self.active = self.projects.len().saturating_sub(1);
@@ -2839,6 +2876,55 @@ impl App {
     /// Open the Git Changes view on the active project, seeded from what
     /// the status-bar poll already knows so it renders complete instead of
     /// blank for a round trip.
+    /// Bring what the chrome shows of the schedule up to date: the clock
+    /// it is read against and the header's counts. Called after every
+    /// change to the schedule.
+    fn schedule_changed(&mut self) {
+        self.now_local = due::now_local();
+        self.schedule.set_today(self.now_local.date());
+        self.schedule_counts = self.schedule.counts(self.now_local);
+    }
+
+    /// Show the agenda, on one project's tasks when `filter` is its key.
+    fn open_schedule(&mut self, filter: Option<String>) -> Task<Event> {
+        self.schedule_changed();
+        // Another machine may have synced tasks in since the last look.
+        if self.schedule.changed_on_disk() {
+            self.schedule.reload();
+            self.schedule_changed();
+        }
+        self.schedule_ui = Some(schedule_view::State { filter });
+        // "What is the main area showing?" stays a single answer.
+        self.settings_ui = None;
+        self.git_ui = None;
+        self.add_command = None;
+        self.add_ssh = None;
+        self.add_project = None;
+        self.edit_project = None;
+        Task::none()
+    }
+
+    fn close_schedule(&mut self) -> Task<Event> {
+        self.schedule_ui = None;
+        self.focus_selected_terminal()
+    }
+
+    fn handle_schedule(&mut self, msg: schedule_view::Msg) -> Task<Event> {
+        use schedule_view::Msg;
+        let Some(state) = &mut self.schedule_ui else {
+            return Task::none();
+        };
+        match msg {
+            Msg::Close => return self.close_schedule(),
+            Msg::Filter(filter) => state.filter = filter,
+            Msg::SetDone(id, done) => {
+                self.schedule.set_done(&id, done);
+                self.schedule_changed();
+            }
+        }
+        Task::none()
+    }
+
     fn open_git_changes(&mut self) -> Task<Event> {
         let Some(project) = self.active_project() else {
             return Task::none();
@@ -2851,6 +2937,7 @@ impl App {
         let (id, location) = (project.id, project.location.clone());
         self.git_tick_stamp += 1;
         let stamp = self.git_tick_stamp;
+        self.schedule_ui = None;
         self.git_ui = Some(git_view::State::new(id, location, seed, stamp));
         // Closing the other full-pane views keeps "what is the main area
         // showing?" a single answer.
@@ -3446,6 +3533,7 @@ impl App {
         // path: Save writes it back, and a card showing a display-only
         // detection must not turn that into an entry.
         let icon = self.saved.get_icon(&key).cloned();
+        self.schedule_ui = None;
         self.edit_project = Some(edit_project::State {
             project,
             name: p.name.clone(),
@@ -4449,10 +4537,12 @@ impl App {
             AppAction::MoveProcessUp => self.move_selected(-1),
             AppAction::MoveProcessDown => self.move_selected(1),
             AppAction::Settings => {
+                self.schedule_ui = None;
                 self.settings_ui = Some(settings_ui::State::new(&self.settings));
                 Task::none()
             }
             AppAction::ToggleSidebar => self.set_sidebar(!self.sidebar_visible),
+            AppAction::Schedule => self.update(Event::ToggleSchedule),
             AppAction::FilterSidebar => self.toggle_filter(),
             AppAction::SelectProcessN(n) => {
                 // Routed through SelectProcess rather than assigning here:
@@ -4788,6 +4878,7 @@ impl App {
                             .collect();
                         Task::batch(tasks)
                     }
+                    (PaletteAction::OpenSchedule, _) => self.open_schedule(None),
                     (_, None) => self.focus_selected_terminal(),
                 }
             }
@@ -4854,6 +4945,11 @@ impl App {
             "PROJECT",
             "New remote project (over SSH)",
             PaletteAction::NewProject(add_project::Kind::Remote),
+        ));
+        rows.push(action(
+            "SCHEDULE",
+            "Open schedule",
+            PaletteAction::OpenSchedule,
         ));
         if has_project {
             rows.push(action(
@@ -5353,6 +5449,7 @@ impl App {
                 Task::none()
             }
             Event::OpenSettings => {
+                self.schedule_ui = None;
                 self.settings_ui = Some(settings_ui::State::new(&self.settings));
                 // Symmetric with `open_git_changes` clearing settings_ui:
                 // "what is the main area showing?" stays a single answer,
@@ -5361,6 +5458,20 @@ impl App {
                 self.git_ui = None;
                 Task::none()
             }
+            Event::ToggleSchedule => {
+                if self.schedule_ui.is_some() {
+                    self.close_schedule()
+                } else {
+                    self.open_schedule(None)
+                }
+            }
+            Event::OpenSchedule(project) => {
+                let filter = project
+                    .and_then(|id| self.project_index(id))
+                    .map(|pidx| self.projects[pidx].key());
+                self.open_schedule(filter)
+            }
+            Event::ScheduleMsg(msg) => self.handle_schedule(msg),
             Event::ToggleSidebar => self.set_sidebar(!self.sidebar_visible),
             Event::ToggleFilter => self.toggle_filter(),
             Event::FilterInput(query) => {
@@ -5546,6 +5657,10 @@ impl App {
                     return Task::none();
                 };
                 self.keep_filtered_open(pidx);
+                // Picking a process asks for its terminal; the schedule is
+                // a glance, not a place to stay (settings and the forms
+                // hold unsaved typing and keep the pane).
+                self.schedule_ui = None;
                 let switched = self.active != pidx;
                 self.active = pidx;
                 self.projects[pidx].selected = index;
@@ -6617,6 +6732,9 @@ impl App {
                         self.git_ui = None;
                         return self.focus_selected_terminal();
                     }
+                    if self.schedule_ui.is_some() {
+                        return self.close_schedule();
+                    }
                     // The two add forms are full-pane views like the ones
                     // above, so Esc closes them the same way. Their text
                     // fields eat the first Esc to unfocus, as everywhere
@@ -6966,6 +7084,7 @@ impl App {
                 self.context_menu = None;
                 self.usage_open = false;
                 self.settings_ui = None;
+                self.schedule_ui = None;
                 let project = self.projects[pidx].id;
                 let select = self.update(Event::SelectProcess { project, index });
                 Task::batch([raise, select])
@@ -6997,6 +7116,7 @@ impl App {
                 // own — up to and including a Configure stage for the
                 // previously typed project.
                 self.add_form_epoch += 1 << 32;
+                self.schedule_ui = None;
                 self.add_project = Some(add_project::State::new(
                     ssh::parse_ssh_config(),
                     self.add_form_epoch,
@@ -7016,6 +7136,7 @@ impl App {
                 // of its processes would).
                 let switched = self.active != pidx;
                 self.active = pidx;
+                self.schedule_ui = None;
                 self.add_command = Some(ProcessForm {
                     name: String::new(),
                     command: String::new(),
@@ -8395,6 +8516,28 @@ impl App {
                 Event::OpenSettings,
             )
             .into(),
+            // Always the same wrapper, dot or not (see the toggle above).
+            attention_corner(
+                btn(
+                    ICON_CALENDAR,
+                    self.schedule_ui.is_some(),
+                    format!(
+                        "Schedule ({}) \u{b7} {}",
+                        kb.schedule,
+                        schedule_view::summary(self.schedule_counts)
+                    ),
+                    Event::ToggleSchedule,
+                ),
+                match self.schedule_counts {
+                    (0, 0) => None,
+                    (0, _) => Some((
+                        theme::attention_for(false),
+                        pal().ground,
+                        Attention::Finished,
+                    )),
+                    _ => Some((CRASHED, pal().ground, Attention::Finished)),
+                },
+            ),
             btn(
                 ICON_ADD,
                 self.add_project.is_some(),
@@ -9239,6 +9382,20 @@ impl App {
         }
         if let Some(state) = &self.git_ui {
             return git_view::view(state).map(Event::GitMsg);
+        }
+        if let Some(state) = &self.schedule_ui {
+            let projects = self
+                .projects
+                .iter()
+                .map(|p| schedule_view::Project {
+                    key: p.key(),
+                    name: &p.name,
+                    icon: p.icon.as_deref(),
+                    remote: p.location.is_remote(),
+                })
+                .collect();
+            return schedule_view::view(state, &self.schedule, projects, self.now_local)
+                .map(Event::ScheduleMsg);
         }
         if let Some(form) = &self.add_command {
             return self.view_add_command(form);
@@ -11656,6 +11813,7 @@ const ICON_FIND: &[u8] = include_bytes!("../assets/icons/edit-find-symbolic.svg"
 const ICON_LOGO: &[u8] = include_bytes!("../assets/icons/tuxflow-logo-symbolic.svg");
 const ICON_GEAR: &[u8] = include_bytes!("../assets/icons/emblem-system-symbolic.svg");
 const ICON_ADD: &[u8] = include_bytes!("../assets/icons/list-add-symbolic.svg");
+const ICON_CALENDAR: &[u8] = include_bytes!("../assets/icons/x-office-calendar-symbolic.svg");
 const ICON_PLAY: &[u8] = include_bytes!("../assets/icons/media-playback-start-symbolic.svg");
 const ICON_STOP: &[u8] = include_bytes!("../assets/icons/media-playback-stop-symbolic.svg");
 const ICON_RESTART: &[u8] = include_bytes!("../assets/icons/view-refresh-symbolic.svg");

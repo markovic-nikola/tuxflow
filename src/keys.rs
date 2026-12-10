@@ -48,6 +48,8 @@ pub enum AppAction {
     MoveProcessUp,
     MoveProcessDown,
     ToggleSidebar,
+    /// Opens the schedule, or closes it when it is the view showing.
+    Schedule,
     FilterSidebar,
     /// Ctrl+1..9 — the GTK app's fixed process switcher.
     SelectProcessN(u8),
@@ -75,11 +77,12 @@ impl AppKeys {
     pub fn from_settings(kb: &KeybindingsSettings) -> Self {
         // Every configurable action the settings page lists — a row there
         // with no entry here is a chord the user can rebind to no effect.
-        let sources: [(&String, AppAction); 22] = [
+        let sources: [(&String, AppAction); 23] = [
             (&kb.copy, AppAction::Copy),
             (&kb.paste, AppAction::Paste),
             (&kb.terminal_search, AppAction::TerminalSearch),
             (&kb.toggle_sidebar, AppAction::ToggleSidebar),
+            (&kb.schedule, AppAction::Schedule),
             (&kb.filter_processes, AppAction::FilterSidebar),
             (&kb.command_palette, AppAction::CommandPalette),
             (&kb.add_new, AppAction::AddNew),
@@ -348,8 +351,8 @@ mod tests {
     fn default_chords_parse() {
         // All shipped defaults must parse — a silent drop means a
         // shortcut the GTK app honors and this shell ignores.
-        // 22 settings-backed + 3 built-ins + 18 digit switchers.
-        assert_eq!(keys().bindings.len(), 43);
+        // 23 settings-backed + 3 built-ins + 18 digit switchers.
+        assert_eq!(keys().bindings.len(), 44);
     }
 
     #[test]

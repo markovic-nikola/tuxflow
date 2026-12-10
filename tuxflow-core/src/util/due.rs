@@ -7,7 +7,9 @@
 //! [`now_local`] reads the clock — every other function takes `today` or
 //! `now` as an argument, so the rules are tested without one.
 
-use chrono::{Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
+use chrono::{Datelike, Duration, Local, Months, Weekday};
+// The date types every caller speaks, so the shell needs no chrono of its own.
+pub use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 /// How a date is written in `schedule.toml`.
 pub const DATE_FORMAT: &str = "%Y-%m-%d";

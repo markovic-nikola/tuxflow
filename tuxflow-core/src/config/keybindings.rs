@@ -25,6 +25,7 @@ pub enum ShortcutAction {
     ToggleProcess,
     RestartProcess,
     ToggleSidebar,
+    Schedule,
 }
 
 /// Returns (action, display_name, category) for all configurable actions.
@@ -70,6 +71,7 @@ pub fn action_metadata() -> Vec<(ShortcutAction, &'static str, &'static str)> {
         ),
         (ShortcutAction::RestartProcess, "Restart Process", "General"),
         (ShortcutAction::ToggleSidebar, "Toggle Sidebar", "General"),
+        (ShortcutAction::Schedule, "Schedule", "General"),
         (
             ShortcutAction::FontIncrease,
             "Increase Font Size",
@@ -111,6 +113,7 @@ pub struct KeybindingsSettings {
     pub toggle_process: String,
     pub restart_process: String,
     pub toggle_sidebar: String,
+    pub schedule: String,
 }
 
 impl Default for KeybindingsSettings {
@@ -138,6 +141,7 @@ impl Default for KeybindingsSettings {
             toggle_process: "Ctrl+Alt+S".into(),
             restart_process: "Ctrl+Alt+R".into(),
             toggle_sidebar: "Ctrl+\\".into(),
+            schedule: "Ctrl+Shift+D".into(),
         }
     }
 }
@@ -167,6 +171,7 @@ impl KeybindingsSettings {
             ShortcutAction::ToggleProcess => &self.toggle_process,
             ShortcutAction::RestartProcess => &self.restart_process,
             ShortcutAction::ToggleSidebar => &self.toggle_sidebar,
+            ShortcutAction::Schedule => &self.schedule,
         }
     }
 
@@ -194,6 +199,7 @@ impl KeybindingsSettings {
             ShortcutAction::ToggleProcess => self.toggle_process = value,
             ShortcutAction::RestartProcess => self.restart_process = value,
             ShortcutAction::ToggleSidebar => self.toggle_sidebar = value,
+            ShortcutAction::Schedule => self.schedule = value,
         }
     }
 }

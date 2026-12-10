@@ -11,6 +11,7 @@ Header cluster:
 - `sidebar-show-symbolic.svg` — toggle sidebar
 - `edit-find-symbolic.svg` — filter sidebar
 - `emblem-system-symbolic.svg` — settings
+- `x-office-calendar-symbolic.svg` — schedule (Adwaita's `mimetypes/`)
 - `list-add-symbolic.svg` — add project
 
 Sidebar lifecycle controls (process rows + project headers):

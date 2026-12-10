@@ -22,6 +22,7 @@ Built in Rust on [iced](https://iced.rs) with its own terminal widget (an [alacr
 - **Multi-project workspace** — Open multiple projects in one window with expandable sidebar sections, optional recently-used-first sorting, and a filter that narrows both projects and processes
 - **Remote projects (SSH)** — Open a project that lives on another machine: processes run on the host inside persistent tmux sessions, so dropped connections and app restarts just detach and reattach — dev servers keep running. Detected ports auto-tunnel to localhost, clipboard and image paste bridge both ways, and git, stack detection, and project icons all work over the same shared connection
 - **Agents on your phone** — Remote projects get a small terminal picker on the host, `tuxflow-agents`: ssh in from any phone client to see your agents, attach with one keypress, start a stopped one, and hear any agent's bell. The desktop picks up what you started there
+- **Schedule** — Keep dated tasks per project (a release on Monday, a certificate to renew next week) and see every project's on one agenda, grouped by day. Each sidebar card shows its project's next due task, a task with a time raises a desktop reminder, and the file syncs between machines like the rest of the config. Agents can read and add their project's tasks over MCP
 - **SSH connections** — Connect to remote hosts from `~/.ssh/config`, managed like any other process
 - **Embedded terminals** — Alacritty-grade terminals with true color, mouse support, scrollback search and clickable URLs
 - **Auto-restart** — Crashed processes restart automatically with exponential backoff
@@ -123,7 +124,7 @@ TuxFlow auto-detects your tech stack and suggests commands. Add processes, agent
 
 ## Configuration
 
-Processes added through the GUI are saved to `~/.config/tuxflow/projects.toml`. Global settings are managed through the Settings window (`Ctrl+,`) and stored at `~/.config/tuxflow/settings.toml`.
+Processes added through the GUI are saved to `~/.config/tuxflow/projects.toml`. Global settings are managed through the Settings window (`Ctrl+,`) and stored at `~/.config/tuxflow/settings.toml`. Scheduled tasks live beside them in `~/.config/tuxflow/schedule.toml`.
 
 Optionally, you can create a `tuxflow.toml` in your project root for version-controlled config:
 
@@ -187,6 +188,7 @@ command="if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/bash -lc \"$SSH_ORI
 | `Ctrl+N` | Add project or process |
 | `Ctrl+T` | New terminal |
 | `Ctrl+,` | Settings |
+| `Ctrl+Shift+D` | Schedule |
 | `Ctrl+F` | Filter projects & processes |
 | `Ctrl+Shift+F` | Terminal search |
 | `Ctrl+Up/Down` | Previous/Next process |
@@ -213,6 +215,7 @@ TuxFlow exposes an MCP server per open project over a Unix socket at `$XDG_RUNTI
 - List the project's processes with status and the URL each one serves (`list_processes`)
 - Read a process's recent terminal output (`get_process_logs`)
 - Start, stop, and restart the project's defined processes
+- Read the project's scheduled tasks, add one when you ask to be reminded of something, and tick one off (`list_tasks`, `add_task`, `complete_task`)
 
 Every process TuxFlow spawns carries `TUXFLOW_MCP_SOCKET` in its environment, so an agent started from a TuxFlow terminal resolves its own project with no arguments. To connect from Claude Code, add to your MCP config:
 

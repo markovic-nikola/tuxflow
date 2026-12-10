@@ -30,6 +30,7 @@ Your settings.toml strings apply; defaults shown.
 | Ctrl+G | palette prefilled with "Switch " (the process rows) |
 | Ctrl+F | filter the sidebar (projects & processes; Esc unfocuses, Esc again closes) |
 | Ctrl+\ | hide / show the sidebar |
+| Ctrl+Shift+D | open / close the schedule |
 | Ctrl+Left | show the sidebar (GTK's Focus Sidebar) |
 | Ctrl+Right, Ctrl+Return | focus the selected terminal (closes the palette if open; in the composer, leaves the draft and moves focus) |
 | Ctrl+Up / Ctrl+Down | previous / next process |
@@ -283,6 +284,41 @@ every process started from TuxFlow carries `TUXFLOW_MCP_SOCKET`.
    "No TuxFlow MCP socket".
 5. Toggle the setting off: the sockets disappear at once; on: they come
    back (remote forwards too), no restart needed.
+
+## Schedule (dated tasks per project)
+
+The calendar button before Add Project, or Ctrl+Shift+D. Tasks live in
+`~/.config/tuxflow/schedule.toml`. `TUXFLOW_UI=schedule` opens the agenda
+at launch, `TUXFLOW_UI=task` with the New task card up.
+
+1. New task: the card opens on the project you are in (or the filtered
+   one) with the cursor in the title. Type a date as `18.12`, `18 dec`,
+   `fri`, `tomorrow`, `+3d` or `2026-12-18`; the line beside the quick
+   buttons says back the day it understood. Add with nothing typed: the
+   card stays and says what is missing.
+2. The task appears under its day group (Overdue, Today, Tomorrow, This
+   week, Next week, Later). Tick its circle: struck through for the rest
+   of the day, gone from the list tomorrow, untick to bring it back.
+   Click the row to edit or delete it.
+3. Filter pills narrow the agenda to one project. A task whose project
+   is not open on this machine is still listed, named by its directory.
+4. Sidebar: a card gains a line under its name once its next task is
+   overdue (red), due today (the project's accent) or within a week
+   (dim). Clicking it opens the schedule on that project. Drag that card:
+   the ghost's two lines sit exactly over the card's. The status bar
+   repeats the line for the open project while it is overdue or due today.
+5. Reminder: add a task for today with a time two minutes ahead. Within
+   30 s of that time a desktop notification names the project and the
+   task, focused window or not. Settings → Notifications → Task Due turns
+   it off. A task without a time never notifies.
+6. Sync: with the app running, add a `[tasks.x]` table to schedule.toml
+   by hand (project, title, date). It shows up within 30 s, and saving a
+   change in the app afterwards keeps it.
+7. Agents: ask an agent in a project's terminal to remind you of
+   something tomorrow at ten. A corner toast says a task was scheduled
+   and it is on the agenda under that project. Ask what is scheduled for
+   the project: it lists that project's tasks only. Ask for a date last
+   year: it is told today's date instead.
 
 ## Color scheme, auto-hide, bold weight, letter spacing, default terminal
 

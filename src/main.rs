@@ -9074,8 +9074,10 @@ impl App {
                         // The caption carries its own air above; under a
                         // filter the card shows only matching rows and a
                         // count over them would be counting the filter,
-                        // so the plain gap stands in.
-                        if filter.is_some() {
+                        // so the plain gap stands in. A filter matching
+                        // the project's NAME hides no row, and the card
+                        // keeps the captions it has unfiltered.
+                        if filter.is_some() && !name_match {
                             if !first {
                                 block = block.push(group_gap());
                             }

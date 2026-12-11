@@ -1,0 +1,43 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Fri, 11 Dec 2026 17:04:14 +0000
+Description: TuxFlow apt repository
+Label: TuxFlow
+Origin: TuxFlow
+Suite: stable
+MD5Sum:
+ b6d8a6dc8a122f3527c71c59927660e4              174 Release
+ 3eb5ba9b274e658e58282f562e840cfe             5030 main/binary-amd64/Packages
+ cb1063123df6c5a0eb8dfea63086e259             1471 main/binary-amd64/Packages.gz
+SHA1:
+ be2af18b0012f4769dab2c6c29676c7638522f99              174 Release
+ 6def51672d14cd88ae4b874d58054e41fed55144             5030 main/binary-amd64/Packages
+ b82bf8323542d3a09b4ab48794ab8bfd7f9f1fe7             1471 main/binary-amd64/Packages.gz
+SHA256:
+ 916d81d28a6770abe135d3493c7b8b166036f53f99b349c548debc3407351834              174 Release
+ aa5382d16efa9976ecf7aa39ff8b68d25c8dac103f2d6f6ad4102930ac5b8741             5030 main/binary-amd64/Packages
+ 86f57d10866fded65517a9026de435f67e861d4cf21a093a03e53ccc1fe24970             1471 main/binary-amd64/Packages.gz
+SHA512:
+ 00068c0c056d47557fbe8641f42e041d57df11416f016fd05d2becba545974962bb7e2e26732166b58a6d1b419fccdd0d6d1a65f59c9d55fff8631780f8570d4              174 Release
+ 7d0715ad81ae4969521f1df95c13c24ae3752f753ee176054b3f9f80c454c4037821356e419d60008ff02d9199999cc311ca4b3bc2bc970eb3e25761b4699f0b             5030 main/binary-amd64/Packages
+ 50fac7e2b4c2626e380ea8bc4e970ad43ebf4e18437924a2d4f1604c43d7fe105390be589bddbb4a6b8ac89affb617b9b0392b8423747e3ba57b03daa6088986             1471 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEqxo+L7TfD9cevRPkj/Tpc5uAHMQFAmscLQ4ACgkQj/Tpc5uA
+HMToug/+N8xcJZZ3GotI3RuYsMWHL77zXNi/gEERDJu+XXwWwlycBKHGcl25ipQw
+Mo4Rxko10OO8D9johhDmrhWpD+LoBH926rprS69XWtQT3n4Qx8nxHp2bg3IL1RTz
+qyYqDKFhUVgqBILQYpiPNCRUHbAPvk3rwb8Y7Nb1g2Xq/cVsn4f4pe6F/gW1tPk0
+cUTgb3nQ0bCnjVCD5nIahqD2YWeEPrIQOBMlybjiDY4Lu7NpuByeRoMPAUrZe4Wr
+YFj44oQLRAvJqfN5PvSzakISS9por49nAlBpWcGdtmYY3cvxtcU6kmVbxrd+hqWu
+vUjxtm33sBeS/qyjl5UzIfWHmiWd0/ObxiJCKywX49rSY3HK/USSTEVxBmzYD61W
+GnetpuX2nxDKyCwqFMyI0+xEg8j2V6rApJK6ZUDGCKp4sPzVmbnzSeRGKydx62un
+iNwofhMPKw66dFNNvK2YRaFb4XtWQYYIgyY0aB1PPb1WQEOu42E3nQEmNZYN7WM/
+XyyRkcL6jEs7CFfHpq+IRokDYNkFkSWuaKQvOVaV0z4UQPNXmM8Mdvxt+j7aG4lx
+hbXsEKIYHy7Es/mOtWD1FeK2bPueN+0Kbd5ewnoOfbSC/6UiVmkMLIVkUNBieGaS
+o3Zf48ThthLsyBmdyGjvLNJ1aoZy/CXzunxqrQs3X2d0uFACTz0=
+=hkpS
+-----END PGP SIGNATURE-----

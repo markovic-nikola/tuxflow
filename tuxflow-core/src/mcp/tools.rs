@@ -127,6 +127,9 @@ pub struct AddTaskParams {
     /// Optional time of day, HH:MM (24-hour). With a time the user gets a
     /// desktop reminder when it comes; leave it out for "some time that day"
     pub time: Option<String>,
+    /// Optional short notes the user reads under the title: a sentence or
+    /// two on what it involves (a link, a step not to forget)
+    pub notes: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -397,6 +400,7 @@ impl TuxFlowMcpServer {
             title: params.title,
             date: params.date,
             time: params.time,
+            notes: params.notes,
             reply,
         })
         .await

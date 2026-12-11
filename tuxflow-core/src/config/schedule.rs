@@ -46,6 +46,10 @@ pub struct Task {
     pub project: String,
     #[serde(default)]
     pub title: String,
+    /// A few lines on what it involves; absent = none. Kept as typed, line
+    /// breaks included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
     /// [`DATE_FORMAT`].
     #[serde(default)]
     pub date: String,
@@ -68,6 +72,15 @@ impl Task {
 
     pub fn is_done(&self) -> bool {
         self.done.is_some()
+    }
+
+    /// The notes' first line: what a one-line row has room for.
+    pub fn notes_line(&self) -> Option<&str> {
+        self.notes
+            .as_deref()?
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
     }
 
     pub fn is_late(&self, now: NaiveDateTime) -> bool {
@@ -188,6 +201,7 @@ impl Schedule {
         title: &str,
         date: NaiveDate,
         time: Option<NaiveTime>,
+        notes: &str,
     ) -> String {
         let mut stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -201,6 +215,7 @@ impl Schedule {
             Task {
                 project: project.to_string(),
                 title: title.trim().to_string(),
+                notes: stored_notes(notes),
                 date: date.format(DATE_FORMAT).to_string(),
                 time: time.map(|t| t.format(TIME_FORMAT).to_string()),
                 done: None,
@@ -210,7 +225,7 @@ impl Schedule {
         id
     }
 
-    /// Rewrite a task's four editable fields. False if it is gone.
+    /// Rewrite a task's editable fields. False if it is gone.
     pub fn edit(
         &mut self,
         id: &str,
@@ -218,12 +233,14 @@ impl Schedule {
         title: &str,
         date: NaiveDate,
         time: Option<NaiveTime>,
+        notes: &str,
     ) -> bool {
         let Some(task) = self.tasks.get_mut(id) else {
             return false;
         };
         task.project = project.to_string();
         task.title = title.trim().to_string();
+        task.notes = stored_notes(notes);
         task.date = date.format(DATE_FORMAT).to_string();
         task.time = time.map(|t| t.format(TIME_FORMAT).to_string());
         self.save();
@@ -327,6 +344,12 @@ impl Schedule {
     }
 }
 
+/// Notes as the file holds them: trimmed, and absent rather than empty.
+fn stored_notes(notes: &str) -> Option<String> {
+    let notes = notes.trim();
+    (!notes.is_empty()).then(|| notes.to_string())
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path)
         .and_then(|meta| meta.modified())
@@ -358,7 +381,7 @@ mod tests {
     #[test]
     fn a_default_instance_is_unbound_and_writes_nothing() {
         let mut schedule = Schedule::default();
-        schedule.add("/p", "Ship it", day(14), None);
+        schedule.add("/p", "Ship it", day(14), None, "");
         assert!(!schedule.changed_on_disk());
         schedule.reload();
         assert_eq!(schedule.tasks.len(), 1);
@@ -373,6 +396,7 @@ mod tests {
             "  Release 2.6 ",
             day(14),
             Some(at(9, 0)),
+            "",
         );
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains(&format!("[tasks.{id}]")), "{text}");
@@ -393,8 +417,8 @@ mod tests {
         let (_dir, path) = file();
         let mut desk = Schedule::load_from(&path, today());
         let mut laptop = Schedule::load_from(&path, today());
-        let a = desk.add("/p", "From the desk", day(14), None);
-        let b = laptop.add("/p", "From the laptop", day(15), None);
+        let a = desk.add("/p", "From the desk", day(14), None, "");
+        let b = laptop.add("/p", "From the laptop", day(15), None, "");
         // The laptop's save merged onto the desk's file, and read it back.
         assert!(laptop.tasks.contains_key(&a));
         let merged = Schedule::load_from(&path, today());
@@ -405,11 +429,11 @@ mod tests {
     fn edits_of_different_tasks_on_two_machines_both_land() {
         let (_dir, path) = file();
         let mut desk = Schedule::load_from(&path, today());
-        let a = desk.add("/p", "One", day(14), None);
-        let b = desk.add("/p", "Two", day(15), None);
+        let a = desk.add("/p", "One", day(14), None, "");
+        let b = desk.add("/p", "Two", day(15), None, "");
         let mut laptop = Schedule::load_from(&path, today());
         assert!(desk.set_done(&a, true));
-        assert!(laptop.edit(&b, "/p", "Two, renamed", day(16), Some(at(8, 30))));
+        assert!(laptop.edit(&b, "/p", "Two, renamed", day(16), Some(at(8, 30)), ""));
         let merged = Schedule::load_from(&path, today());
         assert!(merged.tasks[&a].is_done());
         assert_eq!(merged.tasks[&b].title, "Two, renamed");
@@ -448,18 +472,49 @@ mod tests {
     fn clearing_a_time_removes_the_key() {
         let (_dir, path) = file();
         let mut schedule = Schedule::load_from(&path, today());
-        let id = schedule.add("/p", "Timed", day(14), Some(at(9, 0)));
-        assert!(schedule.edit(&id, "/p", "Timed", day(14), None));
+        let id = schedule.add("/p", "Timed", day(14), Some(at(9, 0)), "");
+        assert!(schedule.edit(&id, "/p", "Timed", day(14), None, ""));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("time"), "{text}");
         assert_eq!(Schedule::load_from(&path, today()).tasks[&id].clock(), None);
     }
 
     #[test]
+    fn notes_keep_their_lines_and_an_emptied_note_leaves_the_file() {
+        let (_dir, path) = file();
+        let mut schedule = Schedule::load_from(&path, today());
+        let noted = "Freeze deploys first.\nThen flip DNS, \"TTL\" 300.";
+        let id = schedule.add("/p", "Switchover", day(14), None, &format!("\n{noted}\n "));
+        let bare = schedule.add("/p", "No notes", day(15), None, "  ");
+        let again = Schedule::load_from(&path, today());
+        assert_eq!(again.tasks[&id].notes.as_deref(), Some(noted));
+        assert_eq!(again.tasks[&id].notes_line(), Some("Freeze deploys first."));
+        assert_eq!(again.tasks[&bare].notes, None);
+        assert_eq!(again.tasks[&bare].notes_line(), None);
+
+        assert!(schedule.edit(&id, "/p", "Switchover", day(14), None, ""));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("notes ="), "{text}");
+    }
+
+    #[test]
+    fn a_note_written_on_one_machine_survives_a_tick_on_the_other() {
+        let (_dir, path) = file();
+        let mut desk = Schedule::load_from(&path, today());
+        let id = desk.add("/p", "Switchover", day(14), None, "");
+        let mut laptop = Schedule::load_from(&path, today());
+        assert!(desk.edit(&id, "/p", "Switchover", day(14), None, "Flip DNS."));
+        assert!(laptop.set_done(&id, true));
+        let merged = Schedule::load_from(&path, today());
+        assert_eq!(merged.tasks[&id].notes.as_deref(), Some("Flip DNS."));
+        assert!(merged.tasks[&id].is_done());
+    }
+
+    #[test]
     fn done_shows_for_the_day_and_leaves_after_a_month() {
         let (_dir, path) = file();
         let mut schedule = Schedule::load_from(&path, today());
-        let id = schedule.add("/p", "Ticked", day(9), None);
+        let id = schedule.add("/p", "Ticked", day(9), None, "");
         schedule.set_done(&id, true);
         assert_eq!(schedule.listed().len(), 1);
         assert!(schedule.open_for("/p").is_empty());
@@ -480,10 +535,10 @@ mod tests {
     fn the_next_task_is_the_earliest_open_one() {
         let (_dir, path) = file();
         let mut schedule = Schedule::load_from(&path, today());
-        schedule.add("/p", "Next week", day(14), None);
-        let untimed = schedule.add("/p", "Today, any time", day(10), None);
-        let timed = schedule.add("/p", "Today at three", day(10), Some(at(15, 0)));
-        schedule.add("/other", "Elsewhere", day(1), None);
+        schedule.add("/p", "Next week", day(14), None, "");
+        let untimed = schedule.add("/p", "Today, any time", day(10), None, "");
+        let timed = schedule.add("/p", "Today at three", day(10), Some(at(15, 0)), "");
+        schedule.add("/other", "Elsewhere", day(1), None, "");
         assert_eq!(
             schedule.next_for("/p").map(|(id, _)| id),
             Some(timed.as_str())
@@ -493,7 +548,7 @@ mod tests {
             schedule.next_for("/p").map(|(id, _)| id),
             Some(untimed.as_str())
         );
-        let late = schedule.add("/p", "Overdue", day(8), None);
+        let late = schedule.add("/p", "Overdue", day(8), None, "");
         assert_eq!(
             schedule.next_for("/p").map(|(id, _)| id),
             Some(late.as_str())
@@ -512,10 +567,10 @@ mod tests {
     fn reminders_are_for_open_timed_tasks_whose_time_just_passed() {
         let (_dir, path) = file();
         let mut schedule = Schedule::load_from(&path, today());
-        schedule.add("/p", "At three", day(10), Some(at(15, 0)));
-        schedule.add("/p", "At four", day(10), Some(at(16, 0)));
-        schedule.add("/p", "Some time today", day(10), None);
-        let done = schedule.add("/p", "At three, done", day(10), Some(at(15, 0)));
+        schedule.add("/p", "At three", day(10), Some(at(15, 0)), "");
+        schedule.add("/p", "At four", day(10), Some(at(16, 0)), "");
+        schedule.add("/p", "Some time today", day(10), None, "");
+        let done = schedule.add("/p", "At three, done", day(10), Some(at(15, 0)), "");
         schedule.set_done(&done, true);
         let between = |from: NaiveTime, to: NaiveTime| -> Vec<&str> {
             schedule
@@ -533,10 +588,10 @@ mod tests {
     fn a_card_mentions_only_what_is_near() {
         let (_dir, path) = file();
         let mut schedule = Schedule::load_from(&path, today());
-        schedule.add("/far", "In two weeks", day(24), None);
-        schedule.add("/near", "In a week", day(17), None);
-        schedule.add("/late", "Last week", day(3), None);
-        let done = schedule.add("/done", "Finished", day(10), None);
+        schedule.add("/far", "In two weeks", day(24), None, "");
+        schedule.add("/near", "In a week", day(17), None, "");
+        schedule.add("/late", "Last week", day(3), None, "");
+        let done = schedule.add("/done", "Finished", day(10), None, "");
         schedule.set_done(&done, true);
         let title = |key| {
             schedule
@@ -553,12 +608,12 @@ mod tests {
     fn counts_split_late_from_still_due_today() {
         let (_dir, path) = file();
         let mut schedule = Schedule::load_from(&path, today());
-        schedule.add("/p", "Two days ago", day(8), None);
-        schedule.add("/p", "This morning", day(10), Some(at(9, 0)));
-        schedule.add("/p", "This afternoon", day(10), Some(at(15, 0)));
-        schedule.add("/p", "Some time today", day(10), None);
-        schedule.add("/p", "Next week", day(14), None);
-        let done = schedule.add("/p", "Done already", day(10), None);
+        schedule.add("/p", "Two days ago", day(8), None, "");
+        schedule.add("/p", "This morning", day(10), Some(at(9, 0)), "");
+        schedule.add("/p", "This afternoon", day(10), Some(at(15, 0)), "");
+        schedule.add("/p", "Some time today", day(10), None, "");
+        schedule.add("/p", "Next week", day(14), None, "");
+        let done = schedule.add("/p", "Done already", day(10), None, "");
         schedule.set_done(&done, true);
         assert_eq!(schedule.counts(today().and_time(at(11, 0))), (2, 2));
     }
@@ -567,9 +622,9 @@ mod tests {
     fn a_removed_project_takes_its_tasks() {
         let (_dir, path) = file();
         let mut schedule = Schedule::load_from(&path, today());
-        schedule.add("/gone", "A", day(14), None);
-        schedule.add("/gone", "B", day(15), None);
-        let kept = schedule.add("/kept", "C", day(16), None);
+        schedule.add("/gone", "A", day(14), None, "");
+        schedule.add("/gone", "B", day(15), None, "");
+        let kept = schedule.add("/kept", "C", day(16), None, "");
         schedule.forget_project("/gone");
         let again = Schedule::load_from(&path, today());
         assert_eq!(again.tasks.keys().collect::<Vec<_>>(), [&kept]);
@@ -579,7 +634,7 @@ mod tests {
     fn a_change_from_outside_is_noticed_and_picked_up() {
         let (_dir, path) = file();
         let mut schedule = Schedule::load_from(&path, today());
-        schedule.add("/p", "Ours", day(14), None);
+        schedule.add("/p", "Ours", day(14), None, "");
         assert!(!schedule.changed_on_disk());
 
         let mut text = std::fs::read_to_string(&path).unwrap();
@@ -606,9 +661,9 @@ mod tests {
     fn saving_without_a_change_leaves_the_file_byte_identical() {
         let (_dir, path) = file();
         let mut schedule = Schedule::load_from(&path, today());
-        let id = schedule.add("/p", "Same", day(14), Some(at(9, 0)));
+        let id = schedule.add("/p", "Same", day(14), Some(at(9, 0)), "");
         let before = std::fs::read(&path).unwrap();
-        assert!(schedule.edit(&id, "/p", "Same", day(14), Some(at(9, 0))));
+        assert!(schedule.edit(&id, "/p", "Same", day(14), Some(at(9, 0)), ""));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

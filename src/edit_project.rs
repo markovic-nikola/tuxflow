@@ -359,10 +359,7 @@ pub fn view(state: &'_ State) -> Element<'_, Msg> {
     let header = row![
         text("Edit Project").size(16).font(bold()),
         iced::widget::space::horizontal(),
-        button(text("\u{00d7} Close").size(12))
-            .padding([5, 12])
-            .style(theme::pill_button(pal().text_secondary))
-            .on_press(Msg::Close),
+        crate::widgets::close_pill(Msg::Close),
     ]
     .align_y(iced::Alignment::Center);
 

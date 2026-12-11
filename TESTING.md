@@ -295,12 +295,17 @@ at launch, `TUXFLOW_UI=task` with the New task card up.
    one) with the cursor in the title. Type a date as `18.12`, `18 dec`,
    `fri`, `tomorrow`, `+3d` or `2026-12-18`; the line beside the quick
    buttons says back the day it understood. Add with nothing typed: the
-   card stays and says what is missing.
+   card stays and says what is missing. Notes are optional and take
+   several lines: Enter is a new line there, Ctrl+Enter saves. Their
+   first line shows dim under the title on the agenda; emptying the
+   field removes them.
 2. The task appears under its day group (Overdue, Today, Tomorrow, This
    week, Next week, Later). Tick its circle: struck through for the rest
    of the day, gone from the list tomorrow, untick to bring it back.
    Click the row to edit or delete it.
-3. Filter pills narrow the agenda to one project. A task whose project
+3. Filter pills narrow the agenda to one project: each is the project's
+   avatar and its open count, named on hover and while selected, and ten
+   of them fit where four names did. A task whose project
    is not open on this machine is still listed, named by its directory.
 4. Sidebar: a card gains a line under its name once its next task is
    overdue (red), due today (the project's accent) or within a week

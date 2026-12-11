@@ -176,21 +176,18 @@ fn status_color(status: FileStatus) -> iced::Color {
 
 pub fn view(state: &'_ State) -> Element<'_, Msg> {
     let header = row![
-        button(text("Close").size(12))
-            .padding([5, 14])
-            .style(theme::pill_button(pal().text_secondary))
-            .on_press(Msg::Close),
         text(match &state.branch {
             Some(b) => format!("\u{2387} {b}"),
             None => String::from("Git Changes"),
         })
-        .size(13)
+        .size(16)
         .font(bold()),
         iced::widget::space::horizontal(),
         button(text("Refresh").size(12))
             .padding([5, 14])
             .style(theme::pill_button(pal().text_secondary))
             .on_press(Msg::Refresh),
+        crate::widgets::close_pill(Msg::Close),
     ]
     .spacing(10)
     .align_y(iced::Alignment::Center);
@@ -215,11 +212,11 @@ pub fn view(state: &'_ State) -> Element<'_, Msg> {
         .into()
     };
 
-    let mut root = column![header].spacing(10).padding(12);
+    let mut changes = column![].spacing(10);
     if let Some((heading, detail)) = &state.error {
-        root = root.push(error_banner(heading, detail));
+        changes = changes.push(error_banner(heading, detail));
     }
-    root = root
+    changes = changes
         .push(
             container(body)
                 .width(Length::Fill)
@@ -228,10 +225,13 @@ pub fn view(state: &'_ State) -> Element<'_, Msg> {
         )
         .push(commit_bar(state));
 
-    container(root)
+    // The frame every full-pane view shares (Settings, the forms, the
+    // Schedule): same ground, same inset, same gap under the header.
+    container(column![header, changes].spacing(16))
+        .padding(20)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::ground)
+        .style(theme::pane)
         .into()
 }
 

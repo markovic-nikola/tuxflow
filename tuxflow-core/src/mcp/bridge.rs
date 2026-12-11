@@ -147,6 +147,7 @@ pub enum McpCommand {
         title: String,
         date: String,
         time: Option<String>,
+        notes: Option<String>,
         reply: oneshot::Sender<CommandResult>,
     },
     /// Tick off the project's task with this id.

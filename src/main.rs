@@ -62,7 +62,7 @@ use processes::{Attention, ProcessEntry, Status, plan_after_exit};
 use status_dot::{Light, spinner, status_dot};
 use theme::{CRASHED, LOCAL_ACCENT, accent_for, pal};
 use tuxflow_core::config::settings::AppSettings;
-use widgets::form_card;
+use widgets::{form_card, tip, tip_after};
 
 /// Ports-poll cadence: fast while a run is settling (a new forward just
 /// opened), backed off once nothing new appears (GTK behavior).
@@ -3083,19 +3083,27 @@ impl App {
                         // A task deleted elsewhere while its card was open
                         // is written back as a new one: the user just
                         // said what it should be.
+                        let notes = editor.notes.text();
                         let saved = editor.id.as_deref().is_some_and(|id| {
-                            self.schedule
-                                .edit(id, &editor.project, &editor.title, date, time)
+                            self.schedule.edit(
+                                id,
+                                &editor.project,
+                                &editor.title,
+                                date,
+                                time,
+                                &notes,
+                            )
                         });
                         if !saved {
                             self.schedule
-                                .add(&editor.project, &editor.title, date, time);
+                                .add(&editor.project, &editor.title, date, time, &notes);
                         }
                         state.editor = None;
                     }
                 }
             }
             field @ (Msg::Title(_)
+            | Msg::Notes(_)
             | Msg::Project(_)
             | Msg::Date(_)
             | Msg::Time(_)
@@ -11115,6 +11123,7 @@ impl App {
                 title,
                 date,
                 time,
+                notes,
                 reply,
             } => {
                 let Some(pidx) = self.project_index(project) else {
@@ -11129,6 +11138,7 @@ impl App {
                     &title,
                     &date,
                     time.as_deref(),
+                    notes.as_deref(),
                     self.now_local,
                 );
                 self.schedule_changed();
@@ -12155,33 +12165,6 @@ fn welcome_pane<'a>(message: &'a str, actions: Element<'a, Event>) -> Element<'a
     .center_y(Length::Fill)
     .style(theme::pane)
     .into()
-}
-
-/// Hang a tooltip on anything. GTK's icon-only chips are unreadable
-/// without one, so every glyph-only control in the app goes through here.
-fn tip<'a>(
-    content: Element<'a, Event>,
-    label: String,
-    position: iced::widget::tooltip::Position,
-) -> Element<'a, Event> {
-    tip_after(content, label, position, Duration::ZERO)
-}
-
-/// `tip` that waits before opening — for hints hung on something the
-/// pointer crosses on its way elsewhere (a whole sidebar row), rather
-/// than on a control it was aimed at.
-fn tip_after<'a>(
-    content: Element<'a, Event>,
-    label: String,
-    position: iced::widget::tooltip::Position,
-    delay: Duration,
-) -> Element<'a, Event> {
-    iced::widget::tooltip(content, text(label).size(11), position)
-        .gap(4)
-        .padding(7)
-        .delay(delay)
-        .style(theme::tooltip)
-        .into()
 }
 
 /// `host:dir` for a remote project — what the status bar's remote glyph

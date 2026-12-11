@@ -8,6 +8,7 @@
 //! into a second module and drifting from it.
 
 use std::path::Path;
+use std::time::Duration;
 
 use iced::widget::{button, column, container, row, scrollable, text, toggler};
 use iced::{Element, Length};
@@ -241,6 +242,43 @@ pub fn suggestion_list<'a, M: Clone + 'a>(
     .style(theme::settings_card)
     .width(Length::Fill)
     .into()
+}
+
+/// The way out of a full-pane view: the pill at the right end of its
+/// header, in the same place and the same words in each of them.
+pub fn close_pill<'a, M: Clone + 'a>(on_press: M) -> Element<'a, M> {
+    button(text("\u{00d7} Close").size(12))
+        .padding([5, 12])
+        .style(theme::pill_button(pal().text_secondary))
+        .on_press(on_press)
+        .into()
+}
+
+/// Hang a tooltip on anything. GTK's icon-only chips are unreadable
+/// without one, so every glyph-only control in the app goes through here.
+pub fn tip<'a, M: 'a>(
+    content: Element<'a, M>,
+    label: String,
+    position: iced::widget::tooltip::Position,
+) -> Element<'a, M> {
+    tip_after(content, label, position, Duration::ZERO)
+}
+
+/// `tip` that waits before opening — for hints hung on something the
+/// pointer crosses on its way elsewhere (a whole sidebar row), rather
+/// than on a control it was aimed at.
+pub fn tip_after<'a, M: 'a>(
+    content: Element<'a, M>,
+    label: String,
+    position: iced::widget::tooltip::Position,
+    delay: Duration,
+) -> Element<'a, M> {
+    iced::widget::tooltip(content, text(label).size(11), position)
+        .gap(4)
+        .padding(7)
+        .delay(delay)
+        .style(theme::tooltip)
+        .into()
 }
 
 /// The dimmed sheet behind a card that has the screen to itself; a press

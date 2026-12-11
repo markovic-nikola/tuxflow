@@ -18,6 +18,8 @@ pub struct TaskInfo {
     /// Pass to complete_task.
     pub id: String,
     pub title: String,
+    /// A few lines on what the task involves, when it has any.
+    pub notes: Option<String>,
     /// YYYY-MM-DD, in the user's time zone.
     pub date: String,
     /// HH:MM; absent when the task is due any time that day.
@@ -51,6 +53,7 @@ pub fn list(
         .map(|(id, task)| TaskInfo {
             id: id.clone(),
             title: task.title.clone(),
+            notes: task.notes.clone(),
             date: task.date.clone(),
             time: task.time.clone(),
             done: task.is_done(),
@@ -85,6 +88,7 @@ pub fn add(
     title: &str,
     date: &str,
     time: Option<&str>,
+    notes: Option<&str>,
     now: NaiveDateTime,
 ) -> Result<Added, String> {
     let today = now.date();
@@ -109,7 +113,7 @@ pub fn add(
                 .ok_or_else(|| format!("Could not read the time {time:?}: use HH:MM"))?,
         ),
     };
-    let id = schedule.add(project, title, day, clock);
+    let id = schedule.add(project, title, day, clock, notes.unwrap_or_default());
     let mut when = due::day_label(day, today);
     if let Some(clock) = clock {
         when = format!("{when} at {}", clock.format(TIME_FORMAT));
@@ -154,23 +158,47 @@ mod tests {
     #[test]
     fn an_agent_sees_its_own_project_only() {
         let (_dir, mut schedule) = schedule();
-        add(&mut schedule, "/mine", "Later", "2026-12-18", None, now()).unwrap();
+        add(
+            &mut schedule,
+            "/mine",
+            "Later",
+            "2026-12-18",
+            None,
+            None,
+            now(),
+        )
+        .unwrap();
         add(
             &mut schedule,
             "/mine",
             "Sooner",
             "tomorrow",
             Some("9:00"),
+            Some("Tag it first.\nThen publish."),
             now(),
         )
         .unwrap();
-        add(&mut schedule, "/other", "Not mine", "tomorrow", None, now()).unwrap();
+        add(
+            &mut schedule,
+            "/other",
+            "Not mine",
+            "tomorrow",
+            None,
+            None,
+            now(),
+        )
+        .unwrap();
         let listed = list(&schedule, "/mine", false, now());
         assert_eq!(listed.today, "2026-12-10");
         let titles: Vec<&str> = listed.tasks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["Sooner", "Later"]);
         assert_eq!(listed.tasks[0].date, "2026-12-11");
         assert_eq!(listed.tasks[0].time.as_deref(), Some("09:00"));
+        assert_eq!(
+            listed.tasks[0].notes.as_deref(),
+            Some("Tag it first.\nThen publish.")
+        );
+        assert_eq!(listed.tasks[1].notes, None);
         assert!(!listed.tasks[0].overdue);
     }
 
@@ -183,21 +211,32 @@ mod tests {
             "  Release 2.6 ",
             "mon",
             Some("09:00"),
+            None,
             now(),
         )
         .unwrap();
         assert_eq!(added.title, "Release 2.6");
         assert_eq!(added.when, "Mon 14 Dec at 09:00");
         assert!(schedule.tasks.contains_key(&added.id));
-        let untimed = add(&mut schedule, "/p", "Renew", "today", Some(" "), now()).unwrap();
+        let untimed = add(
+            &mut schedule,
+            "/p",
+            "Renew",
+            "today",
+            Some(" "),
+            None,
+            now(),
+        )
+        .unwrap();
         assert_eq!(untimed.when, "Thu 10 Dec");
     }
 
     #[test]
     fn what_cannot_be_stored_is_refused_with_the_reason() {
         let (_dir, mut schedule) = schedule();
-        let mut refused =
-            |title, date, time| add(&mut schedule, "/p", title, date, time, now()).unwrap_err();
+        let mut refused = |title, date, time| {
+            add(&mut schedule, "/p", title, date, time, None, now()).unwrap_err()
+        };
         assert!(refused(" ", "tomorrow", None).contains("title"));
         assert!(refused("x", "soonish", None).contains("soonish"));
         assert!(refused("x", "tomorrow", Some("teatime")).contains("teatime"));
@@ -213,8 +252,26 @@ mod tests {
     #[test]
     fn completing_stays_inside_the_project() {
         let (_dir, mut schedule) = schedule();
-        let mine = add(&mut schedule, "/mine", "Mine", "tomorrow", None, now()).unwrap();
-        let theirs = add(&mut schedule, "/other", "Theirs", "tomorrow", None, now()).unwrap();
+        let mine = add(
+            &mut schedule,
+            "/mine",
+            "Mine",
+            "tomorrow",
+            None,
+            None,
+            now(),
+        )
+        .unwrap();
+        let theirs = add(
+            &mut schedule,
+            "/other",
+            "Theirs",
+            "tomorrow",
+            None,
+            None,
+            now(),
+        )
+        .unwrap();
         assert!(complete(&mut schedule, "/mine", &theirs.id).is_err());
         assert!(complete(&mut schedule, "/mine", "nope").is_err());
         assert!(!schedule.tasks[&theirs.id].is_done());

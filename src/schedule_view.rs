@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use iced::widget::{
-    button, checkbox, column, container, pick_list, row, scrollable, text, text_input,
+    button, checkbox, column, container, pick_list, row, scrollable, text, text_editor, text_input,
 };
 use iced::{Element, Length};
 
@@ -44,6 +44,7 @@ pub struct Editor {
     /// The task being changed; `None` adds a new one.
     pub id: Option<String>,
     pub title: String,
+    pub notes: text_editor::Content,
     /// The chosen project's key.
     pub project: String,
     pub date: String,
@@ -57,6 +58,7 @@ impl Editor {
         Self {
             id: None,
             title: String::new(),
+            notes: text_editor::Content::new(),
             project,
             date: String::new(),
             time: String::new(),
@@ -68,6 +70,7 @@ impl Editor {
         Self {
             id: Some(id.to_string()),
             title: task.title.clone(),
+            notes: text_editor::Content::with_text(task.notes.as_deref().unwrap_or_default()),
             project: task.project.clone(),
             date: task
                 .day()
@@ -81,6 +84,15 @@ impl Editor {
     pub fn edit(&mut self, msg: Msg, today: NaiveDate) {
         match msg {
             Msg::Title(value) => self.title = value,
+            Msg::Notes(action) => {
+                // Moving the cursor through the notes changes nothing a
+                // refusal was about.
+                let typed = action.is_edit();
+                self.notes.perform(action);
+                if !typed {
+                    return;
+                }
+            }
             Msg::Project(choice) => self.project = choice.key,
             Msg::Date(value) => self.date = value,
             Msg::Time(value) => self.time = value,
@@ -143,6 +155,7 @@ pub enum Msg {
     New,
     Edit(String),
     Title(String),
+    Notes(text_editor::Action),
     Project(Choice),
     Date(String),
     Time(String),
@@ -158,6 +171,11 @@ const PROJECT_W: f32 = 176.0;
 /// Rows stop growing here: past it the title and the "in 3 days" at the
 /// far end drift too far apart to read as one line.
 const MAX_W: f32 = 980.0;
+/// A project's avatar on its filter pill.
+const PILL_ICON: f32 = 18.0;
+/// The notes field: four lines, then it scrolls. Fixed, so the card under
+/// the cursor does not grow while typing.
+const NOTES_H: f32 = 86.0;
 
 /// "1 overdue · 2 due today" — the header's line, and the header
 /// button's tooltip.
@@ -188,11 +206,7 @@ pub fn view<'a>(
 ) -> Element<'a, Msg> {
     let listed = schedule.listed();
     let header = row![
-        button(text("Close").size(12))
-            .padding([5, 14])
-            .style(theme::pill_button(pal().text_secondary))
-            .on_press(Msg::Close),
-        text("Schedule").size(13).font(bold()),
+        text("Schedule").size(16).font(bold()),
         text(summary(schedule.counts(now)))
             .size(12)
             .color(pal().text_secondary),
@@ -203,6 +217,7 @@ pub fn view<'a>(
             .padding([5, 14])
             .style(theme::primary(theme::accent_for(false)))
             .on_press_maybe((!projects.is_empty()).then_some(Msg::New)),
+        widgets::close_pill(Msg::Close),
     ]
     .spacing(10)
     .align_y(iced::Alignment::Center);
@@ -234,7 +249,8 @@ pub fn view<'a>(
             if rows.is_empty() {
                 continue;
             }
-            groups = groups.push(caption(bucket, rows.len(), now));
+            let open = rows.iter().filter(|(_, task)| !task.is_done()).count();
+            groups = groups.push(caption(bucket, open, now));
             for (id, task) in rows {
                 groups = groups.push(task_row(id, task, &projects, now));
             }
@@ -245,8 +261,7 @@ pub fn view<'a>(
             .into()
     };
 
-    let page = column![
-        header,
+    let agenda = column![
         filter_pills(state, &listed, &projects),
         container(body)
             .width(Length::Fill)
@@ -256,11 +271,23 @@ pub fn view<'a>(
     .spacing(10)
     .max_width(MAX_W);
 
-    let page = container(page)
-        .padding(12)
-        .center_x(Length::Fill)
-        .height(Length::Fill)
-        .style(theme::ground);
+    // The frame Settings and the forms have — same ground, same inset,
+    // header across the whole pane — so the title and Close stay put when
+    // one full-pane view gives way to another. Only the agenda is held to
+    // a reading width.
+    let page = container(
+        column![
+            header,
+            container(agenda)
+                .center_x(Length::Fill)
+                .height(Length::Fill),
+        ]
+        .spacing(16),
+    )
+    .padding(20)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(theme::pane);
 
     // Always two layers, card or not: the agenda's scroll offset lives in
     // the widget tree, and a wrapper that comes and goes would reset it
@@ -358,6 +385,29 @@ fn editor_card<'a>(
         ]
         .spacing(6),
         column![
+            caption("Notes (optional)"),
+            text_editor(&editor.notes)
+                .placeholder("A line or two on what it involves")
+                .size(13)
+                .height(NOTES_H)
+                .padding([8, 14])
+                .style(theme::editor(accent))
+                // Enter is a new line here, so Ctrl+Enter saves, as it
+                // commits from the commit box. iced offers every key
+                // press to the binding, focused or not.
+                .key_binding(|kp| match kp.key.as_ref() {
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
+                        if kp.modifiers.control()
+                            && matches!(kp.status, text_editor::Status::Focused { .. }) =>
+                    {
+                        Some(text_editor::Binding::Custom(Msg::Submit))
+                    }
+                    _ => text_editor::Binding::from_key_press(kp),
+                })
+                .on_action(Msg::Notes),
+        ]
+        .spacing(6),
+        column![
             caption("Project"),
             pick_list(choices, chosen, Msg::Project)
                 .text_size(13)
@@ -435,7 +485,9 @@ fn project_name<'a>(projects: &[Project<'a>], key: &'a str) -> &'a str {
 
 /// "All" and one pill per project that has something listed — plus the
 /// filtered one even when its last task just went, so the way back out of
-/// an empty filter is still on screen.
+/// an empty filter is still on screen. A project is its avatar and a count,
+/// named on hover and while it is the one chosen: with every name shown the
+/// row ran off the pane at six or seven projects.
 fn filter_pills<'a>(
     state: &'a State,
     listed: &[(&'a str, &'a Task)],
@@ -460,43 +512,61 @@ fn filter_pills<'a>(
             .unwrap_or(usize::MAX)
     });
 
-    let pill = |label: String, count: usize, accent, target: Option<String>| {
-        let selected = state.filter == target;
-        button(
-            row![
-                text(label).size(12),
-                text(count.to_string()).size(11).color(pal().dim),
-            ]
-            .spacing(6)
-            .align_y(iced::Alignment::Center),
-        )
-        .padding([4, 12])
-        .style(theme::choice_pill(accent, selected))
-        .on_press(Msg::Filter(target))
-    };
+    let count = |open: usize| text(open.to_string()).size(11).color(pal().dim);
+    let pill =
+        |content: iced::widget::Row<'a, Msg>, padding: [u16; 2], accent, target: Option<String>| {
+            let selected = state.filter == target;
+            button(content.spacing(6).align_y(iced::Alignment::Center))
+                .padding(padding)
+                .style(theme::choice_pill(accent, selected))
+                .on_press(Msg::Filter(target))
+        };
     let open = |task: &&(&str, &Task)| !task.1.is_done();
     let mut pills = row![pill(
-        String::from("All"),
-        listed.iter().filter(open).count(),
+        row![
+            text("All").size(12),
+            count(listed.iter().filter(open).count())
+        ],
+        [4, 12],
         pal().text_secondary,
         None,
     )]
-    .spacing(6);
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
     for key in keys {
-        let remote = projects
-            .iter()
-            .find(|project| project.key == key)
-            .map_or_else(|| key.starts_with("ssh://"), |project| project.remote);
-        let count = listed
+        let project = projects.iter().find(|project| project.key == key);
+        let remote = project.map_or_else(|| key.starts_with("ssh://"), |p| p.remote);
+        let name = project.map_or_else(|| name_from_key(key), |p| p.name);
+        let accent = theme::accent_for(remote);
+        let tasks = listed
             .iter()
             .filter(open)
             .filter(|(_, task)| task.project == key)
             .count();
-        pills = pills.push(pill(
-            project_name(projects, key).to_string(),
-            count,
-            theme::accent_for(remote),
-            Some(key.to_string()),
+        let mut content = row![widgets::avatar(
+            project.and_then(|p| p.icon),
+            name,
+            accent,
+            remote,
+            PILL_ICON
+        )];
+        // The chosen one is spelled out: a thin border among coloured
+        // avatars is easy to miss, and one name costs little room.
+        if state.filter.as_deref() == Some(key) {
+            content = content.push(text(name).size(12));
+        }
+        pills = pills.push(widgets::tip(
+            pill(
+                content.push(count(tasks)),
+                // The avatar is taller than a line of text: less padding
+                // keeps these the height of "All".
+                [3, 8],
+                accent,
+                Some(key.to_string()),
+            )
+            .into(),
+            name.to_string(),
+            iced::widget::tooltip::Position::Bottom,
         ));
     }
     scrollable(pills)
@@ -506,19 +576,32 @@ fn filter_pills<'a>(
         .into()
 }
 
-fn caption<'a>(bucket: Bucket, count: usize, now: NaiveDateTime) -> Element<'a, Msg> {
-    let ink = if bucket == Bucket::Overdue {
-        CRASHED
+/// A group's caption and whether it is drawn as late. A group counts its
+/// OPEN tasks: one ticked today is still listed, but a task due yesterday and
+/// done is not overdue, so with nothing open that group is only "Earlier".
+fn heading(bucket: Bucket, open: usize, today: NaiveDate) -> (String, bool) {
+    match (bucket, open) {
+        (Bucket::Overdue, 0) => (String::from("Earlier"), false),
+        _ => (bucket.title(today), bucket == Bucket::Overdue),
+    }
+}
+
+fn caption<'a>(bucket: Bucket, open: usize, now: NaiveDateTime) -> Element<'a, Msg> {
+    let (title, late) = heading(bucket, open, now.date());
+    let ink = if late { CRASHED } else { pal().text_secondary };
+    // Always there, empty at zero: a row that comes and goes is tree shape.
+    let count = if open == 0 {
+        String::new()
     } else {
-        pal().text_secondary
+        open.to_string()
     };
     container(
         row![
-            text(bucket.title(now.date()).to_uppercase())
+            text(title.to_uppercase())
                 .size(10.5)
                 .font(bold())
                 .color(ink),
-            text(count.to_string()).size(10.5).color(pal().dim),
+            text(count).size(10.5).color(pal().dim),
         ]
         .spacing(8),
     )
@@ -568,6 +651,17 @@ fn task_row<'a>(
         .into()
     } else {
         cell(text(task.title.as_str()).size(13).color(ink), Length::Fill)
+    };
+    // One line of the notes under the title; the card has the rest.
+    let title: Element<'a, Msg> = match task.notes_line() {
+        Some(line) => column![
+            title,
+            cell(text(line).size(11.5).color(pal().dim), Length::Fill),
+        ]
+        .spacing(2)
+        .width(Length::Fill)
+        .into(),
+        None => title,
     };
     let distance = if done {
         text("done").size(11.5).color(pal().dim)
@@ -628,6 +722,24 @@ mod tests {
     }
 
     #[test]
+    fn a_group_is_late_only_while_it_holds_an_open_task() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        assert_eq!(
+            heading(Bucket::Overdue, 2, today),
+            (String::from("Overdue"), true)
+        );
+        // Due yesterday, ticked today: listed until midnight, late no more.
+        assert_eq!(
+            heading(Bucket::Overdue, 0, today),
+            (String::from("Earlier"), false)
+        );
+        assert_eq!(
+            heading(Bucket::Later, 0, today),
+            (String::from("Later"), false)
+        );
+    }
+
+    #[test]
     fn the_editor_refuses_what_it_cannot_store() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
         let mut editor = Editor::new(String::from("/p"));
@@ -661,15 +773,38 @@ mod tests {
     }
 
     #[test]
+    fn typing_notes_clears_the_refusal_and_moving_through_them_does_not() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let mut editor = Editor::new(String::from("/p"));
+        editor.error = Some("A title is required.");
+        editor.edit(
+            Msg::Notes(text_editor::Action::Move(text_editor::Motion::Left)),
+            today,
+        );
+        assert!(editor.error.is_some());
+        editor.edit(
+            Msg::Notes(text_editor::Action::Edit(text_editor::Edit::Insert('x'))),
+            today,
+        );
+        assert_eq!(editor.error, None);
+        assert_eq!(editor.notes.text().trim_end(), "x");
+    }
+
+    #[test]
     fn an_opened_task_shows_what_it_stores() {
         let task = Task {
             project: String::from("/p"),
             title: String::from("Release 2.6"),
             date: String::from("2026-12-14"),
             time: Some(String::from("09:00")),
+            notes: Some(String::from("Tag it first.\nThen publish.")),
             done: None,
         };
         let editor = Editor::of("a1", &task);
+        assert_eq!(
+            editor.notes.text().trim_end(),
+            "Tag it first.\nThen publish."
+        );
         let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
         assert_eq!(
             (editor.date.as_str(), editor.time.as_str()),

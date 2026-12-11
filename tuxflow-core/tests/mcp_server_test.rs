@@ -264,6 +264,7 @@ fn schedule_calls_reach_the_ui_and_its_answers_come_back() {
                         tasks: vec![TaskInfo {
                             id: "a1".into(),
                             title: "Release 2.6".into(),
+                            notes: Some("Tag it first.".into()),
                             date: "2026-12-14".into(),
                             time: Some("09:00".into()),
                             done: false,
@@ -276,10 +277,11 @@ fn schedule_calls_reach_the_ui_and_its_answers_come_back() {
                     title,
                     date,
                     time,
+                    notes,
                     reply,
                 }) => {
                     let _ = reply.send(CommandResult::Ok("Added for Fri 11 Dec".into()));
-                    seen.push(format!("add:{title}|{date}|{time:?}"));
+                    seen.push(format!("add:{title}|{date}|{time:?}|{notes:?}"));
                 }
                 Some(McpCommand::CompleteTask { id, reply }) => {
                     let _ = reply.send(CommandResult::Error("No task with that id".into()));
@@ -302,13 +304,14 @@ fn schedule_calls_reach_the_ui_and_its_answers_come_back() {
     assert_eq!(list["today"], "2026-12-10", "{listed}");
     assert_eq!(list["tasks"][0]["title"], "Release 2.6");
     assert_eq!(list["tasks"][0]["time"], "09:00");
+    assert_eq!(list["tasks"][0]["notes"], "Tag it first.");
 
     let added = call(
         &mut writer,
         &mut reader,
         3,
         "tools/call",
-        json!({"name": "add_task", "arguments": {"title": "Ship", "date": "tomorrow"}}),
+        json!({"name": "add_task", "arguments": {"title": "Ship", "date": "tomorrow", "notes": "After QA."}}),
     );
     assert_eq!(tool_result(&added)["message"], "Added for Fri 11 Dec");
 
@@ -322,7 +325,11 @@ fn schedule_calls_reach_the_ui_and_its_answers_come_back() {
     assert_eq!(tool_result(&done)["success"], false);
     assert_eq!(
         ui.join().unwrap(),
-        ["list:false", "add:Ship|tomorrow|None", "done:zz"]
+        [
+            "list:false",
+            "add:Ship|tomorrow|None|Some(\"After QA.\")",
+            "done:zz"
+        ]
     );
     handle.stop();
 }

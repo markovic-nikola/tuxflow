@@ -8700,13 +8700,12 @@ impl App {
                     ),
                     Event::ToggleSchedule,
                 ),
+                // Due today is not late: it wears the accent the buttons
+                // do, and only an overdue task turns the dot red. The
+                // attention colour stays with agents waiting on the user.
                 match self.schedule_counts {
                     (0, 0) => None,
-                    (0, _) => Some((
-                        theme::attention_for(false),
-                        pal().ground,
-                        Attention::Finished,
-                    )),
+                    (0, _) => Some((theme::accent_for(false), pal().ground, Attention::Finished)),
                     _ => Some((CRASHED, pal().ground, Attention::Finished)),
                 },
             ),

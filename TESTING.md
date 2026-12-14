@@ -312,6 +312,8 @@ at launch, `TUXFLOW_UI=task` with the New task card up.
    (dim). Clicking it opens the schedule on that project. Drag that card:
    the ghost's two lines sit exactly over the card's. The status bar
    repeats the line for the open project while it is overdue or due today.
+   The calendar button's dot is the accent while something is due today
+   and red only once something is overdue.
 5. Reminder: add a task for today with a time two minutes ahead. Within
    30 s of that time a desktop notification names the project and the
    task, focused window or not. Settings → Notifications → Task Due turns

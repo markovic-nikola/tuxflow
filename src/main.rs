@@ -1992,6 +1992,7 @@ impl App {
                     reason,
                     continue_at: auto_continue
                         .then(|| Instant::now() + processes::AUTO_CONTINUE_DELAY),
+                    held_by_user: false,
                 });
             }
             Some(AgentEvent::Resumed) => {
@@ -7694,10 +7695,10 @@ impl App {
 
                 let action = {
                     let entry = &mut self.projects[pidx].entries[index];
-                    // Keys, pastes, mouse reports: the user is at this
-                    // terminal, so a pending "continue" is no longer ours.
-                    if matches!(cmd, BackendCommand::Write(_)) {
-                        entry.cancel_auto_continue();
+                    // The user started a prompt here: a pending
+                    // "continue" would send it half-written.
+                    if let BackendCommand::Write(bytes) = &cmd {
+                        entry.user_wrote(bytes);
                     }
                     match entry.terminal.as_mut() {
                         Some(term) => term.handle(iced_term::Command::ProxyToBackend(cmd)),
@@ -10085,6 +10086,8 @@ impl App {
                         left / 60,
                         left % 60
                     ));
+                } else if failure.held_by_user {
+                    line.push_str(" \u{00b7} not continuing: you typed here");
                 }
                 let color = match failure.continue_at {
                     Some(_) => waiting,

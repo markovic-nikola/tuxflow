@@ -158,6 +158,25 @@ pub struct Failure {
     /// the setting is off, the error is one a retry can't fix, the cap is
     /// spent, the user wrote to the terminal first, or it has been sent.
     pub continue_at: Option<Instant>,
+    /// The countdown was called off because the user started a prompt of
+    /// their own — said on the status line, since from outside it looks
+    /// exactly like the auto-continue failing.
+    pub held_by_user: bool,
+}
+
+/// Does this write put text into an agent's prompt? A bracketed paste
+/// does; any other escape sequence is a key that moves or reads (arrows,
+/// Esc, F-keys, PageUp); control bytes alone (Enter, Tab, Backspace,
+/// Ctrl+U) edit or submit nothing new. What is left carries a printable
+/// or UTF-8 byte — typing.
+pub fn starts_prompt(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"\x1b[200~") {
+        return true;
+    }
+    if bytes.first() == Some(&0x1b) {
+        return false;
+    }
+    bytes.iter().any(|&b| b >= 0x20 && b != 0x7f)
 }
 
 /// Why an agent is waiting on the user.
@@ -328,11 +347,27 @@ impl ProcessEntry {
         true
     }
 
-    /// The user wrote to this terminal: whatever happens next is theirs.
-    /// A "continue" typed after a half-written prompt would send it.
+    /// The setting went off: nothing waiting is sent.
     pub fn cancel_auto_continue(&mut self) {
         if let Some(failure) = &mut self.failure {
             failure.continue_at = None;
+        }
+    }
+
+    /// The user wrote `bytes` to this terminal. Text or a paste starts a
+    /// prompt of theirs, and a "continue" typed after it would send their
+    /// half-written prompt, so the countdown stops. Reading keys do not —
+    /// Esc, arrows, PageUp, Enter on the empty prompt: someone who looks
+    /// at the error and scrolls still gets the continue (until 0.2.50 any
+    /// key called it off, which read as the feature not working).
+    pub fn user_wrote(&mut self, bytes: &[u8]) {
+        if !starts_prompt(bytes) {
+            return;
+        }
+        if let Some(failure) = &mut self.failure
+            && failure.continue_at.take().is_some()
+        {
+            failure.held_by_user = true;
         }
     }
 
@@ -801,6 +836,7 @@ mod tests {
             reason: "Connection lost mid-response".into(),
             // A due time in the past, without subtracting from `now`.
             continue_at: continue_in.map(|d| now + d),
+            held_by_user: false,
         });
         entry
     }
@@ -818,15 +854,51 @@ mod tests {
         assert!(!failed(Some(AUTO_CONTINUE_DELAY)).take_auto_continue());
         assert!(!failed(None).take_auto_continue());
 
+        let mut switched_off = failed(Some(Duration::ZERO));
+        switched_off.cancel_auto_continue();
+        assert!(!switched_off.take_auto_continue());
+        assert!(!switched_off.failure.as_ref().unwrap().held_by_user);
+
+        // Reading the error does not call it off; starting a prompt does.
         let mut touched = failed(Some(Duration::ZERO));
-        touched.cancel_auto_continue();
+        for key in [&b"\x1b"[..], b"\x1b[A", b"\x1b[5~", b"\r", b"\x7f", b"\t"] {
+            touched.user_wrote(key);
+        }
+        assert!(touched.failure.as_ref().unwrap().continue_at.is_some());
+        touched.user_wrote(b"w");
         assert!(!touched.take_auto_continue());
+        assert!(touched.failure.as_ref().unwrap().held_by_user);
 
         let mut reconnecting = failed(Some(Duration::ZERO));
         reconnecting.status = Status::Stopped;
         assert!(!reconnecting.take_auto_continue());
         reconnecting.status = Status::Running;
         assert!(reconnecting.take_auto_continue());
+    }
+
+    /// What counts as starting a prompt: text (any script) and pastes.
+    #[test]
+    fn starts_prompt_is_text_or_paste() {
+        for text in [
+            &b"c"[..],
+            " ".as_bytes(),
+            "ž".as_bytes(),
+            b"\x1b[200~hi\x1b[201~",
+        ] {
+            assert!(starts_prompt(text), "{text:?}");
+        }
+        for key in [
+            &b""[..],
+            b"\x1b",
+            b"\x1b[B",
+            b"\x1bOA",
+            b"\x1b[6~",
+            b"\r",
+            b"\x15",
+            b"\x03",
+        ] {
+            assert!(!starts_prompt(key), "{key:?}");
+        }
     }
 
     /// The phone picker must start what ▶ would: the same tmux session

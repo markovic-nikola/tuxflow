@@ -36,6 +36,23 @@ pub const AUTO_CONTINUE_TEXT: &str = "continue";
 /// grace plus a poll's round trip.
 pub const ADOPT_AFTER_END: Duration = Duration::from_secs(15);
 
+/// A throwaway terminal whose shell ends sooner than this on its own
+/// keeps its row: it died starting (a missing shell, a refused ssh), and
+/// the exit banner explaining why is all the user has to go on.
+pub const THROWAWAY_MIN_RUN: Duration = Duration::from_secs(2);
+
+/// Does a throwaway terminal's run, ending in `status` after `run`, take
+/// its row with it? Any end the user can cause does — `exit`, Ctrl+D, a
+/// last command that failed: a shell's exit code is its last command's,
+/// so a non-zero one is no crash. A dropped link does not (`Reconnecting`:
+/// the shell still waits in its tmux session on the host), nor does a
+/// shell that died starting (see [`THROWAWAY_MIN_RUN`]). Stop disposes
+/// without asking this — the user ended it.
+pub fn exit_disposes(status: &Status, run: Option<Duration>) -> bool {
+    matches!(status, Status::Stopped | Status::Crashed(_))
+        && run.is_some_and(|run| run >= THROWAWAY_MIN_RUN)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Status {
     Stopped,
@@ -147,6 +164,14 @@ pub struct ProcessEntry {
     /// "continue"s typed for the user since this agent last ended a turn
     /// properly (or its run began) — the count `AUTO_CONTINUE_MAX` caps.
     pub auto_continues: u32,
+    /// Made by New Terminal and never saved: the row lasts as long as its
+    /// shell. Saving it (the edit form) makes it an ordinary terminal.
+    pub throwaway: bool,
+    /// This throwaway's run is over and its row goes — set by stop and by
+    /// an exit [`exit_disposes`] lets through, cleared by the next spawn,
+    /// carried out by `App::sweep_disposed` once the event is handled
+    /// (callers of stop and finalize_exit go on using the index).
+    pub dispose: bool,
 }
 
 /// A turn that ended on an API error.
@@ -221,6 +246,8 @@ impl ProcessEntry {
             stall: None,
             failure: None,
             auto_continues: 0,
+            throwaway: false,
+            dispose: false,
         }
     }
 
@@ -806,6 +833,22 @@ pub fn backoff_delay(attempt: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_throwaway_goes_with_any_end_but_a_dropped_link_or_a_failed_start() {
+        let lived = Some(THROWAWAY_MIN_RUN);
+        // `exit`, Ctrl+D, `exit 1` after a failed command: all the user's.
+        assert!(exit_disposes(&Status::Stopped, lived));
+        assert!(exit_disposes(&Status::Crashed(Some(1)), lived));
+        assert!(exit_disposes(&Status::Crashed(None), lived));
+        // The shell waits on the host; the reconnect resumes it.
+        assert!(!exit_disposes(&Status::Reconnecting(1), lived));
+        assert!(!exit_disposes(&Status::Restarting(1), lived));
+        // Died starting: the banner saying why stays readable.
+        let brief = Some(THROWAWAY_MIN_RUN - Duration::from_millis(1));
+        assert!(!exit_disposes(&Status::Crashed(Some(127)), brief));
+        assert!(!exit_disposes(&Status::Stopped, None));
+    }
 
     fn remote_agent() -> (ProjectLocation, ProcessConfig) {
         let location = ProjectLocation::parse("ssh://box/srv/app");

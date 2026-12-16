@@ -351,7 +351,7 @@ fn main() -> iced::Result {
     // size and maximized. A saved position is passed even when maximized so
     // the window maximizes on the monitor it was closed on.
     let window = LocalState::load().window;
-    iced::application(App::new, App::update, App::view)
+    iced::application(App::new, App::update_and_sweep, App::view)
         .theme(|_: &App| {
             if theme::pal().light {
                 iced::Theme::Light
@@ -2321,6 +2321,7 @@ impl App {
                 entry.term_id = Some(id);
                 entry.run_id += 1;
                 entry.status = Status::Running;
+                entry.dispose = false;
                 entry.last_exit = None;
                 entry.stopping = false;
                 entry.auto_open_armed = false;
@@ -2416,6 +2417,8 @@ impl App {
         }
         entry.status = Status::Stopped;
         entry.ended_at = Some(Instant::now());
+        // A Restart spawns again in the same update, which clears it.
+        entry.dispose = entry.throwaway;
         self.maybe_drop_tunnels(pidx);
     }
 
@@ -2447,7 +2450,9 @@ impl App {
             auto_named: true,
             display_name: None,
         };
-        self.projects[pidx].entries.push(ProcessEntry::new(config));
+        let mut entry = ProcessEntry::new(config);
+        entry.throwaway = true;
+        self.projects[pidx].entries.push(entry);
         let index = self.projects[pidx].entries.len() - 1;
         self.start(pidx, index)
     }
@@ -2576,9 +2581,97 @@ impl App {
             self.saved.remove_custom_command(&key, &name);
         }
         self.saved.add_deleted_process(&key, &name);
-        self.projects[pidx].entries.remove(index);
-        let n = self.projects[pidx].entries.len();
-        self.projects[pidx].selected = if n == 0 { 0 } else { index.min(n - 1) };
+        self.remove_entry(pidx, index);
+    }
+
+    /// Take a row out of a project, and with it the index-keyed state that
+    /// names this project's rows: the selection keeps its row (or moves to
+    /// the neighbour, when it was the one removed), an edit form follows
+    /// its row or closes with it, and the pointer-bound bits — hover, an
+    /// open menu, a pending delete, a drag — are dropped rather than left
+    /// aiming at whatever slid into the slot.
+    fn remove_entry(&mut self, pidx: usize, index: usize) {
+        let project = &mut self.projects[pidx];
+        if index >= project.entries.len() {
+            return;
+        }
+        project.entries.remove(index);
+        if project.selected > index {
+            project.selected -= 1;
+        }
+        project.selected = project
+            .selected
+            .min(project.entries.len().saturating_sub(1));
+        let id = project.id;
+        if let Some(form) = &mut self.add_command
+            && let Some((form_project, form_index)) = form.editing
+            && form_project == id
+        {
+            match form_index.cmp(&index) {
+                std::cmp::Ordering::Less => {}
+                std::cmp::Ordering::Equal => self.add_command = None,
+                std::cmp::Ordering::Greater => form.editing = Some((id, form_index - 1)),
+            }
+        }
+        if self
+            .hovered_row
+            .is_some_and(|(p, row)| p == id && row.is_some())
+        {
+            self.hovered_row = None;
+        }
+        if self
+            .context_menu
+            .is_some_and(|m| m.project == id && m.index.is_some())
+        {
+            self.context_menu = None;
+        }
+        if matches!(self.confirm, Some(ConfirmAction::DeleteProcess { project, .. }) if project == id)
+        {
+            self.confirm = None;
+        }
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.source.0 == id && d.source.1.is_some())
+        {
+            self.drag = None;
+        }
+    }
+
+    /// Take out the throwaway terminals whose run is over
+    /// (`ProcessEntry::dispose`). Runs once an event is fully handled,
+    /// never inside one: stop and finalize_exit have callers that go on
+    /// using the index they were given. A removed selection hands the
+    /// keyboard to the terminal that took its place.
+    fn sweep_disposed(&mut self) -> Task<Event> {
+        let mut focus = Task::none();
+        let mut removed = false;
+        for pidx in 0..self.projects.len() {
+            while let Some(index) = self.projects[pidx].entries.iter().position(|e| e.dispose) {
+                let selected = self.projects[pidx].selected == index;
+                self.remove_entry(pidx, index);
+                removed = true;
+                if selected && pidx == self.active {
+                    focus = self.focus_selected_terminal();
+                }
+            }
+        }
+        // The top of `update` publishes the process list only on the NEXT
+        // event, and a quiet window may not have one for a while: an agent
+        // asking meanwhile would still be told the row exists.
+        if removed {
+            self.sync_mcp_snapshots();
+            self.sync_launch_lists();
+        }
+        focus
+    }
+
+    /// iced's update: the event, then the sweep. Recursive `update` calls
+    /// inside a handler skip the sweep — their caller may still hold an
+    /// index.
+    fn update_and_sweep(&mut self, event: Event) -> Task<Event> {
+        let task = self.update(event);
+        Task::batch([task, self.sweep_disposed()])
     }
 
     /// Close a project: local processes die with their PTYs, remote
@@ -2684,12 +2777,16 @@ impl App {
         entry.restart_attempts = attempts;
         entry.stopping = false;
         entry.ended_at = Some(Instant::now());
+        entry.dispose |= entry.throwaway && processes::exit_disposes(&entry.status, run);
+        // The row is going: a notification would raise a terminal that is
+        // no longer there, for an `exit` the user just typed.
+        let disposing = entry.dispose;
 
         // Desktop notifications, per the shared settings and GTK's focus
         // gate (`should_notify` guards every exit kind there). The outage
         // flag flips whether or not the gate lets this one through: "once
         // per outage" is once, not "once the user looks away".
-        let allowed = self.should_notify(pidx, index);
+        let allowed = !disposing && self.should_notify(pidx, index);
         let project_name = self.projects[pidx].name.clone();
         let icon = self.projects[pidx].icon.clone();
         let ns = &self.settings.notifications;
@@ -4843,21 +4940,11 @@ impl App {
             return Task::none();
         };
         let (pidx, index) = (self.active, project.selected);
-        let Some(entry) = self.projects[pidx].entries.get(index) else {
+        if self.projects[pidx].entries.get(index).is_none() {
             return Task::none();
-        };
-        let is_adhoc_terminal =
-            entry.config.category == ProcessCategory::Terminal && entry.config.auto_named;
-        self.stop(pidx, index);
-        if is_adhoc_terminal {
-            self.projects[pidx].entries.remove(index);
-            let n = self.projects[pidx].entries.len();
-            if n > 0 {
-                self.projects[pidx].selected = index.min(n - 1);
-            } else {
-                self.projects[pidx].selected = 0;
-            }
         }
+        // A throwaway's stop marks it for the sweep.
+        self.stop(pidx, index);
         Task::none()
     }
 
@@ -7569,6 +7656,9 @@ impl App {
                         config.auto_named = false;
                     }
                     self.saved.add_custom_command(&key, config.clone());
+                    // Saved now, so it stays: a throwaway the user edited
+                    // is one they mean to keep.
+                    self.projects[pidx].entries[index].throwaway = false;
                     self.projects[pidx].entries[index].config = config;
                     if name_changed {
                         self.persist_process_order(pidx);

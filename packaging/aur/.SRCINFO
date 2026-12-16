@@ -1,6 +1,6 @@
 pkgbase = tuxflow-bin
 	pkgdesc = Dev servers and AI agents, local or over SSH
-	pkgver = 0.2.49
+	pkgver = 0.2.50
 	pkgrel = 1
 	url = https://markovic-nikola.github.io/tuxflow/
 	arch = x86_64
@@ -26,7 +26,7 @@ pkgbase = tuxflow-bin
 	conflicts = tuxflow
 	options = !strip
 	options = !debug
-	source = https://github.com/markovic-nikola/tuxflow/releases/download/v0.2.49/tuxflow-0.2.49-x86_64-linux.tar.gz
-	sha256sums = 449087acbb9a52e5822c59a55601fb77d3b1e7bd76c5054b1c4a21572ca8edca
+	source = https://github.com/markovic-nikola/tuxflow/releases/download/v0.2.50/tuxflow-0.2.50-x86_64-linux.tar.gz
+	sha256sums = 96f919fbd88a2c0f88d0016724f4d474f6ba74b794c31ca77672e66cf009e45d
 
 pkgname = tuxflow-bin

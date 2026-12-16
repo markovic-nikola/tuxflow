@@ -2953,7 +2953,7 @@ impl App {
         if let Some(hint) = self.schedule_hints.get(&project.id) {
             let tone = match hint.tone {
                 DueTone::Late => CRASHED,
-                DueTone::Today => accent_for(project.location.is_remote()),
+                DueTone::Today => pal().due_today,
                 DueTone::Soon => pal().dim,
             };
             let tone = if lifted {
@@ -8701,12 +8701,12 @@ impl App {
                     ),
                     Event::ToggleSchedule,
                 ),
-                // Due today is not late: it wears the accent the buttons
-                // do, and only an overdue task turns the dot red. The
-                // attention colour stays with agents waiting on the user.
+                // Due today is not late: yellow, and only an overdue task
+                // turns the dot red. The attention colour stays with agents
+                // waiting on the user.
                 match self.schedule_counts {
                     (0, 0) => None,
-                    (0, _) => Some((theme::accent_for(false), pal().ground, Attention::Finished)),
+                    (0, _) => Some((pal().due_today, pal().ground, Attention::Finished)),
                     _ => Some((CRASHED, pal().ground, Attention::Finished)),
                 },
             ),

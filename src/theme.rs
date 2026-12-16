@@ -54,6 +54,11 @@ pub struct Palette {
     pub wash: Color,
     /// #cca700 / its dark twin — the restart-pending amber.
     pub restarting: Color,
+    /// Something on the schedule is due today but not yet late: the
+    /// calendar button's dot and a sidebar card's due line. Yellow sits between "nothing pending" and
+    /// the red of an overdue task, and is not the accent, which the user
+    /// sets and which already means "running".
+    pub due_today: Color,
     /// The status bar's update chip — the GTK stylesheet's `.update-label`.
     /// Semantic like the git colours: not the accent, which the user sets.
     pub update_chip: Color,
@@ -95,6 +100,7 @@ pub const DARK: Palette = Palette {
     stopped: Color::from_rgb(0.290, 0.290, 0.322),
     wash: Color::WHITE,
     restarting: Color::from_rgb(0.8, 0.655, 0.0),
+    due_today: Color::from_rgb(0.949, 0.788, 0.298),
     update_chip: Color::from_rgb(0.800, 0.655, 0.0),
     git_added: Color::from_rgb(0.451, 0.788, 0.569),
     git_removed: Color::from_rgb(0.945, 0.298, 0.298),
@@ -122,6 +128,7 @@ pub const LIGHT: Palette = Palette {
     stopped: Color::from_rgb(0.663, 0.659, 0.678),
     wash: Color::BLACK,
     restarting: Color::from_rgb(0.541, 0.435, 0.0),
+    due_today: Color::from_rgb(0.541, 0.435, 0.0),
     update_chip: Color::from_rgb(0.541, 0.435, 0.0),
     git_added: Color::from_rgb(0.184, 0.541, 0.333),
     git_removed: Color::from_rgb(0.776, 0.157, 0.157),

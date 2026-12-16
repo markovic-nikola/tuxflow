@@ -308,12 +308,12 @@ at launch, `TUXFLOW_UI=task` with the New task card up.
    of them fit where four names did. A task whose project
    is not open on this machine is still listed, named by its directory.
 4. Sidebar: a card gains a line under its name once its next task is
-   overdue (red), due today (the project's accent) or within a week
+   overdue (red), due today (yellow, as the calendar dot) or within a week
    (dim). Clicking it opens the schedule on that project. Drag that card:
    the ghost's two lines sit exactly over the card's. The status bar
    repeats the line for the open project while it is overdue or due today.
-   The calendar button's dot is the accent while something is due today
-   and red only once something is overdue.
+   The calendar button's dot is yellow while something is due today and
+   red only once something is overdue.
 5. Reminder: add a task for today with a time two minutes ahead. Within
    30 s of that time a desktop notification names the project and the
    task, focused window or not. Settings → Notifications → Task Due turns

@@ -47,15 +47,28 @@ pub fn remote_socket_path(project_name: &str) -> String {
 /// whose forward is gone (the app quit, the link died) is skipped rather
 /// than handed to the agent as a dead server.
 ///
-/// The relay is a plain byte pump both ways; MCP over stdio is
-/// newline-delimited JSON and needs no framing of its own here.
+/// The relay forwards whole lines (MCP over stdio is newline-delimited
+/// JSON) and outlives the app at the other end. When TuxFlow restarts —
+/// an update, a quit and relaunch, a forward that died with the link — the
+/// socket closes under a Claude Code that will never start this command
+/// again, so instead of exiting the shim answers what was in flight with
+/// an error, refuses new requests while the socket is down, and connects
+/// again every second. The new server knows nothing of the session, so the
+/// client's own `initialize` (and `notifications/initialized`) is replayed
+/// to it first and its reply swallowed — the client already has one. The
+/// first connect still fails fast: an agent started with no TuxFlow
+/// running should see "failed", not a server that answers nothing.
+/// `src/bin/tuxflow-mcp.rs` does the same for local projects.
 const SHIM: &str = r#"#!/usr/bin/env python3
-# TuxFlow MCP shim v1 (auto-installed; safe to delete)
+# TuxFlow MCP shim v2 (auto-installed; safe to delete)
 # Speaks MCP over stdio to the TuxFlow instance managing this project,
 # through a socket ssh -R forwards from the machine running TuxFlow.
-import glob, os, select, socket, sys
+# Reconnects when TuxFlow restarts, replaying the client's handshake.
+import glob, json, os, select, socket, sys, time
 
 SOCK_DIR = os.path.expanduser("~/.cache/tuxflow/mcp")
+RETRY = 1.0
+HANDSHAKE_TIMEOUT = 10.0
 
 
 def connect(path):
@@ -71,7 +84,8 @@ def connect(path):
 def find_socket():
     env = os.environ.get("TUXFLOW_MCP_SOCKET")
     if env:
-        return connect(os.path.expanduser(env)), env
+        path = os.path.expanduser(env)
+        return connect(path), path
     if len(sys.argv) > 1:
         name = "".join(c if c.isalnum() or c in "-_" else "-" for c in sys.argv[1])
         path = os.path.join(SOCK_DIR, name + ".sock")
@@ -108,33 +122,183 @@ def find_socket():
     return live[0][1], live[0][0]
 
 
-sock, where = find_socket()
+def parse(line):
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        return None
+    return msg if isinstance(msg, dict) else None
+
+
+def error_reply(rid, text):
+    msg = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": text}}
+    return (json.dumps(msg) + "\n").encode()
+
+
+sock, path = find_socket()
 if sock is None:
-    sys.stderr.write("No TuxFlow MCP socket at %s. Make sure TuxFlow is running with this project open.\n" % where)
+    sys.stderr.write("No TuxFlow MCP socket at %s. Make sure TuxFlow is running with this project open.\n" % path)
     sys.exit(1)
 
-stdin = sys.stdin.buffer
+stdin_fd = sys.stdin.buffer.fileno()
 stdout = sys.stdout.buffer
-fds = [stdin.fileno(), sock.fileno()]
-while fds:
-    ready, _, _ = select.select(fds, [], [])
-    for fd in ready:
-        if fd == sock.fileno():
+stdin_open = True
+inbuf = b""
+sockbuf = b""
+init = None  # the client's initialize line, replayed on every new connection
+init_id = None
+init_answered = False
+initialized = None  # its notifications/initialized line, likewise
+pending = {}  # requests the server has not answered: json(id) -> id
+next_try = 0.0
+
+
+def emit(data):
+    try:
+        stdout.write(data)
+        stdout.flush()
+    except OSError:
+        sys.exit(0)  # the client is gone
+
+
+def handshake(s):
+    """Replay the client's handshake on a fresh connection. Returns what the
+    server sent after its initialize reply, or None if it never answered."""
+    s.settimeout(HANDSHAKE_TIMEOUT)
+    try:
+        s.sendall(init)
+        buf = b""
+        while True:
+            while b"\n" not in buf:
+                chunk = s.recv(65536)
+                if not chunk:
+                    return None
+                buf += chunk
+            line, buf = buf.split(b"\n", 1)
+            msg = parse(line)
+            if msg is not None and "method" not in msg and msg.get("id") == init_id:
+                break
+        if initialized is not None:
+            s.sendall(initialized)
+    except OSError:
+        return None
+    s.settimeout(None)
+    return buf
+
+
+def reconnect():
+    global sockbuf
+    s = connect(path)
+    if s is None:
+        return None
+    if init is not None and init_answered:
+        left = handshake(s)
+        if left is None:
+            s.close()
+            return None
+        sockbuf = left
+    elif init is not None:
+        # initialize was still unanswered when the link dropped: send it
+        # as the client's own request, and let its reply through.
+        try:
+            s.sendall(init)
+        except OSError:
+            s.close()
+            return None
+    sys.stderr.write("TuxFlow MCP: reconnected to %s\n" % path)
+    return s
+
+
+def dropped():
+    global sock, sockbuf, next_try
+    sock.close()
+    sock = None
+    sockbuf = b""
+    next_try = time.monotonic() + RETRY
+    for rid in pending.values():
+        emit(error_reply(rid, "TuxFlow went away while answering (it may have restarted). Reconnecting; try again in a moment."))
+    pending.clear()
+    sys.stderr.write("TuxFlow MCP: lost %s, reconnecting\n" % path)
+
+
+def from_client(line):
+    global init, init_id, init_answered, initialized
+    msg = parse(line)
+    request = msg is not None and "method" in msg and "id" in msg
+    if request and msg["method"] == "initialize":
+        init, init_id, init_answered = line + b"\n", msg["id"], False
+        request = False  # replayed on reconnect, never refused
+    elif msg is not None and msg.get("method") == "notifications/initialized":
+        initialized = line + b"\n"
+    if sock is None:
+        if request:
+            emit(error_reply(msg["id"], "TuxFlow is not answering (it may be restarting). Try again in a moment."))
+        return
+    if request:
+        pending[json.dumps(msg["id"])] = msg["id"]
+    try:
+        sock.sendall(line + b"\n")
+    except OSError:
+        dropped()
+
+
+def from_server(line):
+    global init_answered
+    msg = parse(line)
+    if msg is not None and "method" not in msg and "id" in msg:
+        if init is not None and not init_answered and msg["id"] == init_id:
+            init_answered = True
+        pending.pop(json.dumps(msg["id"]), None)
+    emit(line + b"\n")
+
+
+while True:
+    if sock is None:
+        if not stdin_open:
+            sys.exit(0)
+        if time.monotonic() >= next_try:
+            sock = reconnect()
+            if sock is None:
+                next_try = time.monotonic() + RETRY
+            while b"\n" in sockbuf:
+                line, sockbuf = sockbuf.split(b"\n", 1)
+                from_server(line)
+    fds = [stdin_fd] if stdin_open else []
+    if sock is not None:
+        fds.append(sock)
+    timeout = None if sock is not None else max(0.0, next_try - time.monotonic())
+    ready, _, _ = select.select(fds, [], [], timeout)
+    if sock is not None and sock in ready:
+        try:
             data = sock.recv(65536)
-            if not data:
+        except OSError:
+            data = b""
+        if not data:
+            if not stdin_open:
                 sys.exit(0)
-            stdout.write(data)
-            stdout.flush()
+            dropped()
         else:
-            data = os.read(fd, 65536)
-            if not data:
-                fds.remove(fd)
+            sockbuf += data
+            while b"\n" in sockbuf:
+                line, sockbuf = sockbuf.split(b"\n", 1)
+                from_server(line)
+    if stdin_open and stdin_fd in ready:
+        data = os.read(stdin_fd, 65536)
+        if not data:
+            stdin_open = False
+            if inbuf:
+                from_client(inbuf)
+                inbuf = b""
+            if sock is not None:
                 try:
                     sock.shutdown(socket.SHUT_WR)
                 except OSError:
                     pass
-                continue
-            sock.sendall(data)
+            continue
+        inbuf += data
+        while b"\n" in inbuf:
+            line, inbuf = inbuf.split(b"\n", 1)
+            from_client(line)
 "#;
 
 /// The shim's text, for tests that run it against a local server.

@@ -5076,6 +5076,7 @@ dependencies = [
  "memmap2",
  "open",
  "png 0.18.1",
+ "serde_json",
  "tokio",
  "ttf-parser",
  "tuxflow-core",

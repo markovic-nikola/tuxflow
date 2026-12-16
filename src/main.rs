@@ -48,7 +48,7 @@ use tuxflow_core::remote::probe::ProbeError;
 use tuxflow_core::remote::tunnel::TunnelManager;
 use tuxflow_core::remote::{self, ProjectLocation};
 use tuxflow_core::util::activity;
-use tuxflow_core::util::agents::{self, resume_command_for};
+use tuxflow_core::util::agents::{self, Resume, resume_command};
 use tuxflow_core::util::banner;
 use tuxflow_core::util::due;
 use tuxflow_core::util::icon_detector;
@@ -1155,9 +1155,12 @@ enum Event {
         project: u64,
         index: usize,
     },
+    /// Restart an agent into an earlier conversation: the latest one
+    /// (`Resume::Last`) or the agent's own chooser (`Resume::Pick`).
     ResumeAgentAt {
         project: u64,
         index: usize,
+        how: Resume,
     },
     EditProcessAt {
         project: u64,
@@ -6261,14 +6264,18 @@ impl App {
                     self.start_fresh(pidx, index)
                 }
             }
-            Event::ResumeAgentAt { project, index } => {
+            Event::ResumeAgentAt {
+                project,
+                index,
+                how,
+            } => {
                 let Some(pidx) = self.project_index(project) else {
                     return Task::none();
                 };
                 let Some(entry) = self.projects[pidx].entries.get(index) else {
                     return Task::none();
                 };
-                let Some(resume) = resume_command_for(&entry.config.command) else {
+                let Some(resume) = resume_command(&entry.config.command, how) else {
                     return Task::none();
                 };
                 // GTK's spawn_with_command_override: a running session is
@@ -8279,17 +8286,26 @@ impl App {
                             },
                             false,
                         )));
-                        if entry.config.category == ProcessCategory::Agent
-                            && resume_command_for(&entry.config.command).is_some()
-                        {
-                            items.push(Some((
-                                "Resume Session",
-                                Event::ResumeAgentAt {
-                                    project: project.id,
-                                    index,
-                                },
-                                false,
-                            )));
+                        if entry.config.category == ProcessCategory::Agent {
+                            // Same table as the phone picker's continue/pick;
+                            // an agent without a chooser (OpenCode) shows
+                            // only the first row.
+                            for (label, how) in [
+                                ("Resume Session", Resume::Last),
+                                ("Session History…", Resume::Pick),
+                            ] {
+                                if resume_command(&entry.config.command, how).is_some() {
+                                    items.push(Some((
+                                        label,
+                                        Event::ResumeAgentAt {
+                                            project: project.id,
+                                            index,
+                                            how,
+                                        },
+                                        false,
+                                    )));
+                                }
+                            }
                         }
                         if browser_url(project, &entry.config.name).is_some() {
                             items.push(None);

@@ -309,7 +309,9 @@ at launch, `TUXFLOW_UI=task` with the New task card up.
    is not open on this machine is still listed, named by its directory.
 4. Sidebar: a card gains a line under its name once its next task is
    overdue (red), due today (yellow, as the calendar dot) or within a week
-   (dim). Clicking it opens the schedule on that project. Drag that card:
+   (dim). On the open project, clicking it opens the schedule on that
+   project; on any other card it does what a click on the name does.
+   Drag that card:
    the ghost's two lines sit exactly over the card's. The status bar
    repeats the line for the open project while it is overdue or due today.
    The calendar button's dot is yellow while something is due today and

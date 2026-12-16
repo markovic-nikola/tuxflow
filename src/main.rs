@@ -3036,6 +3036,12 @@ impl App {
     /// and for its drag ghost, so the ghost's text stays exactly over the
     /// card's. `live` is false on the ghost: a button there would take the
     /// release the drop is waiting for.
+    ///
+    /// The due line opens the schedule only on the project that is open
+    /// (active and expanded). On any other card it has no action, so a
+    /// click there falls through to the header like one on the name: the
+    /// line fills the card's lower half, and as a button of its own it
+    /// caught clicks meant for the project.
     fn project_title<'a>(
         &'a self,
         project: &'a ProjectState,
@@ -3058,12 +3064,18 @@ impl App {
             } else {
                 tone
             };
+            let open = project.expanded
+                && self
+                    .active_project()
+                    .is_some_and(|active| active.id == project.id);
             label = label.push(
                 button(clipped_label(text(&hint.line).size(10.5).color(tone)))
                     .width(Length::Fill)
                     .padding(0)
                     .style(theme::ghost(tone))
-                    .on_press_maybe(live.then_some(Event::OpenSchedule(Some(project.id)))),
+                    .on_press_maybe(
+                        (live && open).then_some(Event::OpenSchedule(Some(project.id))),
+                    ),
             );
         }
         row![icon, label]

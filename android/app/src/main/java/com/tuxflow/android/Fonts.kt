@@ -31,27 +31,3 @@ enum class TerminalFont(val label: String, private val file: String) {
         fun named(name: String?): TerminalFont = entries.firstOrNull { it.name == name } ?: DEFAULT
     }
 }
-
-/** The terminal's look, remembered across launches. */
-data class TerminalLook(val font: TerminalFont = TerminalFont.DEFAULT, val size: Int = DEFAULT_SIZE) {
-    companion object {
-        const val DEFAULT_SIZE = 13
-        val SIZES = 9..24
-        private const val FILE = "terminal"
-
-        fun load(context: Context): TerminalLook {
-            val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            return TerminalLook(
-                TerminalFont.named(p.getString("font", null)),
-                p.getInt("size", DEFAULT_SIZE).coerceIn(SIZES),
-            )
-        }
-    }
-
-    fun save(context: Context) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .putString("font", font.name)
-            .putInt("size", size)
-            .apply()
-    }
-}

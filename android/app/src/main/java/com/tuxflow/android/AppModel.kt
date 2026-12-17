@@ -45,16 +45,34 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** A stopped agent whose start options are on screen. */
     var starting by mutableStateOf<Agent?>(null)
         private set
-    /** The terminal's font and size. */
+    /** The terminal's font, size, colours and extra keys. */
     var look by mutableStateOf(TerminalLook.load(app))
         private set
-    var choosingFont by mutableStateOf(false)
+    val theme: TerminalTheme get() = TerminalTheme.named(getApplication(), look.theme)
 
     fun changeLook(new: TerminalLook) {
         val clamped = new.copy(size = new.size.coerceIn(TerminalLook.SIZES))
         if (clamped == look) return
+        if (clamped.theme != look.theme) applyTheme(TerminalTheme.named(getApplication(), clamped.theme))
         look = clamped
         clamped.save(getApplication())
+    }
+
+    /** Settings, drawn over whatever screen is open, so a terminal stays connected beneath it. */
+    var settingsOpen by mutableStateOf(false)
+        private set
+
+    /** The Settings sub-page open, or null for the index. */
+    var settingsPage by mutableStateOf<SettingsPage?>(null)
+
+    fun openSettings() {
+        settingsPage = null
+        settingsOpen = true
+    }
+
+    /** Back from a sub-page lands on the index; back from the index closes Settings. */
+    fun settingsBack() {
+        if (settingsPage != null) settingsPage = null else settingsOpen = false
     }
 
     val deviceName: String = "tuxflow-" + (Build.MODEL ?: "android").lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
@@ -68,7 +86,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private var poll: Job? = null
 
     init {
-        applyTerminalTheme()
+        applyTheme(theme)
     }
 
     fun saveServer(host: String, user: String, port: Int) {
@@ -210,6 +228,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun editServer() {
         stopPolling()
+        settingsOpen = false
+        (screen as? Screen.Terminal)?.session?.finishIfRunning()
+        terminalView = null
         screen = Screen.Setup
     }
 

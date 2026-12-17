@@ -1,0 +1,231 @@
+package com.tuxflow.android
+
+import android.app.Application
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.termux.terminal.TerminalSession
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import net.schmizz.sshj.userauth.UserAuthException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+
+sealed interface Screen {
+    data object Setup : Screen
+    data object Agents : Screen
+    data class Terminal(val agent: Agent, val command: String, val session: TerminalSession) : Screen
+}
+
+/** Everything the screens show, kept across rotation. */
+class AppModel(app: Application) : AndroidViewModel(app) {
+    var server by mutableStateOf(Server.load(app))
+        private set
+    private var remote: Remote? = server?.let { Remote(it) }
+
+    var screen by mutableStateOf<Screen>(if (server == null) Screen.Setup else Screen.Agents)
+        private set
+    var list by mutableStateOf<AgentList?>(null)
+        private set
+    /** Why the list could not be read, in words; null while it can. */
+    var problem by mutableStateOf<String?>(null)
+        private set
+    var lastGood by mutableStateOf(0L)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    /** A host key waiting for the user's yes. */
+    var hostKey by mutableStateOf<HostKeyProblem?>(null)
+        private set
+    /** A stopped agent whose start options are on screen. */
+    var starting by mutableStateOf<Agent?>(null)
+        private set
+    /** The terminal's font and size. */
+    var look by mutableStateOf(TerminalLook.load(app))
+        private set
+    var choosingFont by mutableStateOf(false)
+
+    fun changeLook(new: TerminalLook) {
+        val clamped = new.copy(size = new.size.coerceIn(TerminalLook.SIZES))
+        if (clamped == look) return
+        look = clamped
+        clamped.save(getApplication())
+    }
+
+    val deviceName: String = "tuxflow-" + (Build.MODEL ?: "android").lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+
+    /** The authorized_keys line: this key, limited to tuxflow-agents. */
+    val keyLine: String by lazy {
+        "command=\"${Remote.PICKER} --serve\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding " +
+            DeviceKey.publicLine(deviceName)
+    }
+
+    private var poll: Job? = null
+
+    init {
+        applyTerminalTheme()
+    }
+
+    fun saveServer(host: String, user: String, port: Int) {
+        val old = server
+        // The trusted host key belongs to the address; a new address asks again.
+        val same = old?.takeIf { it.host == host.trim() && it.port == port }
+        val s = Server(
+            host = host.trim(),
+            user = user.trim(),
+            port = port,
+            hostKeyType = same?.hostKeyType,
+            hostKeyFingerprint = same?.hostKeyFingerprint,
+        )
+        s.save(getApplication())
+        server = s
+        remote?.disconnect()
+        remote = Remote(s)
+        list = null
+    }
+
+    /** Connect and read the list once; the setup screen's last step. */
+    fun connect(onConnected: () -> Unit = {}) {
+        viewModelScope.launch {
+            busy = true
+            if (load()) {
+                screen = Screen.Agents
+                onConnected()
+            }
+            busy = false
+        }
+    }
+
+    private suspend fun load(): Boolean {
+        val r = remote ?: return false
+        return try {
+            list = r.agents()
+            problem = null
+            lastGood = System.currentTimeMillis()
+            true
+        } catch (e: HostKeyProblem) {
+            hostKey = e
+            false
+        } catch (e: Exception) {
+            problem = describe(e)
+            false
+        }
+    }
+
+    fun trustHostKey() {
+        val k = hostKey ?: return
+        val s = server ?: return
+        val trusted = s.copy(hostKeyType = k.type, hostKeyFingerprint = k.fingerprint)
+        trusted.save(getApplication())
+        server = trusted
+        remote?.server = trusted
+        hostKey = null
+        connect()
+    }
+
+    fun dismissHostKey() {
+        hostKey = null
+    }
+
+    /** Keep the list fresh while it is on screen. */
+    fun startPolling() {
+        poll?.cancel()
+        poll = viewModelScope.launch {
+            while (true) {
+                load()
+                delay(if (problem == null) 5_000 else 8_000)
+            }
+        }
+    }
+
+    fun stopPolling() {
+        poll?.cancel()
+        poll = null
+    }
+
+    fun refresh() {
+        viewModelScope.launch { load() }
+    }
+
+    fun open(agent: Agent) {
+        when {
+            agent.running -> openTerminal(agent, Remote.attachCommand(agent))
+            agent.resume || agent.pick -> starting = agent
+            else -> openTerminal(agent, Remote.startCommand(agent, "new"))
+        }
+    }
+
+    fun start(agent: Agent, how: String) {
+        starting = null
+        openTerminal(agent, Remote.startCommand(agent, how))
+    }
+
+    fun cancelStart() {
+        starting = null
+    }
+
+    var onBell: () -> Unit = {}
+
+    private fun openTerminal(agent: Agent, command: String) {
+        val r = remote ?: return
+        val transport = SshTransport(r, command, viewModelScope)
+        lateinit var session: TerminalSession
+        session = TerminalSession(
+            5000,
+            SessionCallbacks(getApplication(), { terminalView }, { status -> ended(session, status) }, { onBell() }),
+            transport,
+        )
+        transport.session = session
+        stopPolling()
+        endedWith = null
+        screen = Screen.Terminal(agent, command, session)
+    }
+
+    /** How the open terminal's channel ended, when it ended badly; the screen says so and waits. */
+    var endedWith by mutableStateOf<Int?>(null)
+        private set
+
+    private fun ended(session: TerminalSession, status: Int) {
+        if ((screen as? Screen.Terminal)?.session !== session) return
+        // 0 is a detach (Ctrl+b d) or an agent that finished: back to the list.
+        if (status == 0) closeTerminal() else endedWith = status
+    }
+
+    /** Set by the terminal screen while its view exists. */
+    var terminalView: com.termux.view.TerminalView? = null
+
+    /** Back from a terminal: closing the channel detaches; the agent keeps running. */
+    fun closeTerminal() {
+        (screen as? Screen.Terminal)?.session?.finishIfRunning()
+        terminalView = null
+        endedWith = null
+        screen = Screen.Agents
+        refresh()
+    }
+
+    fun editServer() {
+        stopPolling()
+        screen = Screen.Setup
+    }
+
+    fun backToAgents() {
+        if (server != null) screen = Screen.Agents
+    }
+
+    private fun describe(e: Exception): String = when (e) {
+        is RemoteError -> e.message ?: "The server refused."
+        is UserAuthException -> "${server?.label ?: "The server"} refused this phone's key. Is its line in ~/.ssh/authorized_keys?"
+        is UnknownHostException -> "No such host: ${server?.host}"
+        is ConnectException, is SocketTimeoutException -> "Can't reach ${server?.label ?: "the server"}"
+        else -> e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+    }
+
+    override fun onCleared() {
+        remote?.disconnect()
+    }
+}

@@ -15,6 +15,11 @@
 #   tuxflow-agents          interactive picker
 #   tuxflow-agents --list   print the running agents once and exit
 #
+# The TuxFlow Android app (android/ in the repo) runs the same lists through
+# machine-readable modes instead of the keypress UI — see "The app's half"
+# near the end. One script serves both, so the picker and the app can never
+# disagree about which agents exist or how one is started.
+#
 # Agents only: a phone is for steering them, and dev servers and terminals
 # are noise there. The kind comes from the launch files' category header,
 # so a session no launch list knows (its project was removed from TuxFlow)
@@ -226,8 +231,23 @@ load_live() {
     done < <(tmux -L "$SOCK" list-sessions -F '#{session_name}' 2>/dev/null)
 }
 
+# When the agent in session $1 last rang, as epoch seconds, or nothing. A bell
+# stays marked until the session prints again (someone answered it, here, in
+# the app or on the desktop; $2 is its last activity) or it is attached from
+# here.
+rang_at() {
+    local name=$1 activity=$2 at
+    [[ -e $RANG/$name ]] || return 0
+    at=$(stat -c %Y "$RANG/$name")
+    if ((activity > at + 2)); then
+        rm -f "$RANG/$name"
+        return 0
+    fi
+    printf '%s' "$at"
+}
+
 draw() {
-    local now id name path attached activity proc project last="" mark open
+    local now id name path attached activity proc project last="" mark open rang
     now=$(date +%s)
     ids=() names=()
     load_titles
@@ -248,13 +268,9 @@ draw() {
         fi
         ids+=("$id")
         names+=("$name")
-        # A bell stays marked until the session prints again (someone
-        # answered it, here or on the desktop) or it is attached from here.
-        if [[ -e $RANG/$name ]] && ((activity > $(stat -c %Y "$RANG/$name") + 2)); then
-            rm -f "$RANG/$name"
-        fi
-        if [[ -e $RANG/$name ]]; then
-            mark="${Y}◆ rang $(ago $((now - $(stat -c %Y "$RANG/$name"))))${O}"
+        rang=$(rang_at "$name" "$activity")
+        if [[ -n $rang ]]; then
+            mark="${Y}◆ rang $(ago $((now - rang)))${O}"
         elif ((now - activity < WORKING_SECS)); then
             mark="${G}● working${O}"
         else
@@ -447,6 +463,146 @@ pick_project() {
         fi
     done
 }
+
+# ---------------------------------------------------------------------------
+# The app's half. The Android app runs these over ssh:
+#
+#   --json                         every agent in the launch lists, running
+#                                  or stopped, as one JSON object
+#   --attach <session id>          attach this terminal to a running agent
+#   --start <file> [new|resume|pick]
+#                                  start a stopped agent from its launch file
+#                                  (<file> as --json names it), or one of its
+#                                  twins; attaches like ▶ on the desktop would
+#   --serve                        for a key's forced command: the modes
+#                                  above as $SSH_ORIGINAL_COMMAND, the
+#                                  interactive picker when there is none, and
+#                                  nothing else at all
+#
+# APP_PROTOCOL is what the app checks before trusting --json; bump it when
+# its shape changes, and the app's AgentList with it.
+APP_PROTOCOL=1
+
+json_str() {
+    local s=$1
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\t'/\\t}
+    s=${s//[$'\x01'-$'\x1f']/}
+    printf '"%s"' "$s"
+}
+
+emit_json() {
+    local now f d session title key id name path attached activity host summary rang sep=""
+    local -A sid=() sact=() satt=() ssum=() pname=() pdir=()
+    now=$(date +%s)
+    while IFS='|' read -r id name path attached activity host summary; do
+        sid[$name]=$id
+        sact[$name]=$activity
+        satt[$name]=$attached
+        # Same reading of the pane title as the picker's list: Claude Code's
+        # conversation summary behind a status glyph; an untitled pane
+        # reports the hostname and means nothing.
+        summary=${summary##+([![:alnum:]])}
+        [[ $summary == "$host"* ]] && summary=""
+        ssum[$name]=$summary
+    done < <(tmux -L "$SOCK" list-sessions -F "$FMT" 2>/dev/null)
+    printf '{"protocol":%d,"now":%d,"agents":[' "$APP_PROTOCOL" "$now"
+    while IFS='|' read -r f session; do
+        d=${f%/*}
+        if [[ -z ${pname[$d]+x} ]]; then
+            pname[$d]=""
+            known "$d/project" && pname[$d]=$(header "$d/project" project) && pdir[$d]=$(header "$d/project" dir)
+        fi
+        [[ -n ${pname[$d]} ]] || continue
+        title=$(header "$f" title)
+        key=${f#"$LAUNCH"/}
+        rang=""
+        [[ -n ${sid[$session]:-} ]] && rang=$(rang_at "$session" "${sact[$session]}")
+        printf '%s{"file":%s,"project":%s,"dir":%s,"title":%s,"session":%s' "$sep" \
+            "$(json_str "$key")" "$(json_str "${pname[$d]}")" "$(json_str "${pdir[$d]:-}")" \
+            "$(json_str "$title")" "$(json_str "$session")"
+        if [[ -n ${sid[$session]:-} ]]; then
+            printf ',"running":true,"id":%s,"activity":%d,"attached":%d,"summary":%s' \
+                "$(json_str "${sid[$session]}")" "${sact[$session]}" "${satt[$session]}" "$(json_str "${ssum[$session]}")"
+        else
+            printf ',"running":false'
+        fi
+        printf ',"rang":%d,"resume":%s,"pick":%s}' "${rang:-0}" \
+            "$([[ -f ${f%.sh}.resume ]] && echo true || echo false)" \
+            "$([[ -f ${f%.sh}.pick ]] && echo true || echo false)"
+        sep=,
+    done < <(agent_files "$LAUNCH"/*/*.sh)
+    printf ']}\n'
+}
+
+app_fail() {
+    echo "tuxflow-agents: $1" >&2
+    exit "${2:-2}"
+}
+
+app_attach() {
+    local id=$1 name
+    [[ $id =~ ^\$[0-9]+$ ]] || app_fail "not a session id: $id"
+    name=$(tmux -L "$SOCK" display-message -p -t "$id" '#{session_name}' 2>/dev/null) ||
+        app_fail "that session just ended" 3
+    rm -f "$RANG/$name"
+    prime
+    exec tmux -L "$SOCK" attach -t "$id"
+}
+
+app_start() {
+    local key=$1 how=${2:-new} file
+    # A name --json handed out: <project dir>/<file>.sh, never a path that
+    # could step outside the launch lists.
+    [[ $key =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.sh$ && $key != *..* ]] ||
+        app_fail "not a launch file: $key"
+    file=$LAUNCH/$key
+    [[ -f $file ]] && known "$file" && [[ $(header "$file" category) == agent ]] ||
+        app_fail "no such agent: $key" 3
+    case $how in
+        new) ;;
+        resume | pick) file=${file%.sh}.$how ;;
+        *) app_fail "start how? new, resume or pick, not $how" ;;
+    esac
+    [[ -f $file ]] || app_fail "this agent has no $how" 3
+    rm -f "$RANG/$(header "$file" session)"
+    prime
+    exec "${SHELL:-/bin/sh}" "$file"
+}
+
+# The forced command of a key that may reach agents and nothing else:
+# command="~/.local/bin/tuxflow-agents --serve" in authorized_keys. sshd hands
+# the client's command over unparsed; it is split on whitespace here and never
+# run, only matched against the modes above.
+app_serve() {
+    local -a argv
+    local i
+    [[ -n ${SSH_ORIGINAL_COMMAND:-} ]] || return 0
+    read -r -a argv <<<"$SSH_ORIGINAL_COMMAND"
+    # The app single-quotes what a login shell would expand ('$3', a session
+    # id), since the same command must also work through a key whose forced
+    # command hands it to `bash -lc`. Undo exactly that and nothing more.
+    for i in "${!argv[@]}"; do
+        [[ ${argv[i]} =~ ^\'([^\']*)\'$ ]] && argv[i]=${BASH_REMATCH[1]}
+    done
+    [[ ${argv[0]##*/} == tuxflow-agents ]] && argv=("${argv[@]:1}")
+    case "${argv[0]:-}|${#argv[@]}" in
+        --json\|1) emit_json; exit 0 ;;
+        --list\|1) draw; exit 0 ;;
+        --attach\|2) app_attach "${argv[1]}" ;;
+        --start\|2 | --start\|3) app_start "${argv[1]}" "${argv[2]:-new}" ;;
+    esac
+    app_fail "this key may only run tuxflow-agents --json, --attach or --start" 126
+}
+
+case ${1:-} in
+    --json) emit_json; exit 0 ;;
+    --attach) app_attach "${2:?session id}" ;;
+    --start) app_start "${2:?launch file}" "${3:-new}" ;;
+    --serve) app_serve ;;
+esac
 
 if [[ ${1:-} == --list ]]; then
     draw

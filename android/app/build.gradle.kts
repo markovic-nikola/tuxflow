@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -148,6 +150,17 @@ androidComponents {
     }
 }
 
+// Release signing: a keystore kept outside the repo, described by a
+// properties file (storeFile, storePassword, keyAlias, optional keyPassword)
+// at TUXFLOW_ANDROID_SIGNING or ~/.config/tuxflow-android-release.properties.
+// Without one a release build comes out unsigned (app-release-unsigned.apk).
+// Android installs an update only under the key the installed app was signed
+// with, so losing this key means uninstalling, which deletes the app's login key.
+val releaseSigning: Properties? =
+    File(System.getenv("TUXFLOW_ANDROID_SIGNING") ?: "${System.getProperty("user.home")}/.config/tuxflow-android-release.properties")
+        .takeIf { it.isFile }
+        ?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
+
 android {
     namespace = "com.tuxflow.android"
     compileSdk {
@@ -173,11 +186,27 @@ android {
             excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES", "META-INF/INDEX.LIST")
         }
     }
+    signingConfigs {
+        releaseSigning?.let { props ->
+            create("release") {
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword") ?: props.getProperty("storePassword")
+            }
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Until there is a release key: the debug key, so a release APK installs.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+            manifestPlaceholders["appLabel"] = "TuxFlow"
+        }
+        // A separate app beside the release one ("TuxFlow dev"), so a debug
+        // build never has to replace it and its keys stay its own.
+        debug {
+            applicationIdSuffix = ".debug"
+            manifestPlaceholders["appLabel"] = "TuxFlow dev"
         }
     }
 }

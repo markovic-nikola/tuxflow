@@ -7,6 +7,9 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.termux.terminal.KeyHandler
 import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalSession
@@ -20,7 +23,6 @@ import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.connection.channel.direct.SessionChannel
 import java.io.IOException
 import java.io.OutputStream
-import java.util.Properties
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "TuxFlowTerminal"
@@ -107,9 +109,22 @@ class SshTransport(
     }
 }
 
-/** The app's terminal colours, set once before any emulator exists. */
-fun applyTerminalTheme() {
-    TerminalColors.COLOR_SCHEME.updateWith(Properties().apply { putAll(TERMINAL_THEME) })
+/**
+ * Makes [theme] the colours every terminal starts from (Termux keeps one
+ * global scheme); a terminal already open takes it in [applyLook].
+ */
+fun applyTheme(theme: TerminalTheme) {
+    TerminalColors.COLOR_SCHEME.updateWith(theme.properties())
+}
+
+/** Ctrl and Alt from the extra keys: each holds for the next key, typed or tapped. */
+class KeyLatches {
+    var ctrl by mutableStateOf(false)
+    var alt by mutableStateOf(false)
+
+    /** Reads one modifier and lets it go, as the next key consumes it. */
+    fun takeCtrl(): Boolean = ctrl.also { ctrl = false }
+    fun takeAlt(): Boolean = alt.also { alt = false }
 }
 
 /**
@@ -148,15 +163,14 @@ class SessionCallbacks(
 }
 
 /**
- * The view-side callbacks. Ctrl comes from the extra-keys row (latched for one
- * key, as Termux's own extra keys do); Back stays Back, so a hardware Esc key
- * is what sends Esc.
+ * The view-side callbacks. Ctrl and Alt come from the extra-keys row (latched
+ * for one key, as Termux's own extra keys do); Back stays Back, so a hardware
+ * Esc key is what sends Esc.
  */
 class ViewCallbacks(
     private val context: Context,
     private val view: () -> TerminalView?,
-    private val ctrlLatched: () -> Boolean,
-    private val consumeCtrl: () -> Unit,
+    private val latches: KeyLatches,
     /** Pinch: one size step per 10 % of spread, as Termux does. */
     private val stepSize: (Int) -> Unit,
 ) : TerminalViewClient {
@@ -178,8 +192,8 @@ class ViewCallbacks(
     override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession) = false
     override fun onKeyUp(keyCode: Int, e: KeyEvent) = false
     override fun onLongPress(event: MotionEvent) = false
-    override fun readControlKey(): Boolean = ctrlLatched().also { if (it) consumeCtrl() }
-    override fun readAltKey() = false
+    override fun readControlKey(): Boolean = latches.takeCtrl()
+    override fun readAltKey(): Boolean = latches.takeAlt()
     override fun readShiftKey() = false
     override fun readFnKey() = false
     override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession) = false
@@ -194,36 +208,81 @@ class ViewCallbacks(
 }
 
 /**
- * Font and size, applied only when they changed: each change re-measures the
- * cells and resizes the remote pty. setTextSize makes the renderer, so it
- * goes first.
+ * Font, size and colours, applied only when they changed: a font or size
+ * change re-measures the cells and resizes the remote pty. setTextSize makes
+ * the renderer, so it goes first. The colours were made global by
+ * [applyTheme]; an open terminal copies them in again.
  */
 fun TerminalView.applyLook(look: TerminalLook, sizePx: Int) {
-    val shown = getTag(R.id.terminal_look)
+    val shown = getTag(R.id.terminal_look) as TerminalLook?
     if (shown == look) return
     setTag(R.id.terminal_look, look)
-    setTextSize(sizePx)
-    setTypeface(look.font.typeface(context))
+    if (shown?.font != look.font || shown.size != look.size) {
+        setTextSize(sizePx)
+        setTypeface(look.font.typeface(context))
+    }
+    if (shown?.theme != look.theme) {
+        mEmulator?.mColors?.reset()
+        invalidate()
+    }
 }
 
-/** A key of the extra-keys row: a named key, sent as the terminal's current modes would encode it. */
-enum class ExtraKey(val label: String, val keyCode: Int, val shift: Boolean = false) {
-    Esc("Esc", KeyEvent.KEYCODE_ESCAPE),
-    Tab("Tab", KeyEvent.KEYCODE_TAB),
-    BackTab("⇧Tab", KeyEvent.KEYCODE_TAB, shift = true),
-    Up("↑", KeyEvent.KEYCODE_DPAD_UP),
-    Down("↓", KeyEvent.KEYCODE_DPAD_DOWN),
-    Left("←", KeyEvent.KEYCODE_DPAD_LEFT),
-    Right("→", KeyEvent.KEYCODE_DPAD_RIGHT),
-    Enter("⏎", KeyEvent.KEYCODE_ENTER),
+/**
+ * The keys the extra-keys row can offer. A named key is sent the way the
+ * terminal's current modes encode it, with a latched Ctrl or Alt applied.
+ */
+enum class ExtraKey(val label: String, val hint: String, private val keyCode: Int = 0, private val text: String? = null) {
+    Esc("Esc", "Interrupts an agent", KeyEvent.KEYCODE_ESCAPE),
+    Ctrl("Ctrl", "Holds Ctrl for the next key"),
+    Alt("Alt", "Holds Alt for the next key"),
+    Tab("Tab", "Completes", KeyEvent.KEYCODE_TAB),
+    BackTab("⇧Tab", "Shift+Tab: mode switch", KeyEvent.KEYCODE_TAB),
+    Up("↑", "Up: history", KeyEvent.KEYCODE_DPAD_UP),
+    Down("↓", "Down", KeyEvent.KEYCODE_DPAD_DOWN),
+    Left("←", "Left", KeyEvent.KEYCODE_DPAD_LEFT),
+    Right("→", "Right", KeyEvent.KEYCODE_DPAD_RIGHT),
+    Enter("⏎", "Enter, keyboard hidden", KeyEvent.KEYCODE_ENTER),
+    Home("Home", "Start of the line", KeyEvent.KEYCODE_MOVE_HOME),
+    End("End", "End of the line", KeyEvent.KEYCODE_MOVE_END),
+    PageUp("PgUp", "Page up", KeyEvent.KEYCODE_PAGE_UP),
+    PageDown("PgDn", "Page down", KeyEvent.KEYCODE_PAGE_DOWN),
+    CtrlC("^C", "Ctrl+C: stop", text = "\u0003"),
+    CtrlD("^D", "Ctrl+D: end input", text = "\u0004"),
+    Slash("/", "Slash: agents' commands", text = "/"),
+    Pipe("|", "Pipe", text = "|"),
+    Tilde("~", "Tilde", text = "~"),
+    Dash("-", "Dash", text = "-"),
     ;
 
-    fun send(session: TerminalSession) {
-        val emu = session.emulator ?: return
-        val mod = if (shift) KeyHandler.KEYMOD_SHIFT else 0
-        val code = KeyHandler.getCode(keyCode, mod, emu.isCursorKeysApplicationMode, emu.isKeypadApplicationMode) ?: return
-        val bytes = code.toByteArray()
-        session.write(bytes, 0, bytes.size)
+    val isModifier: Boolean get() = this == Ctrl || this == Alt
+
+    /** Sends the key, consuming the latches; a modifier only toggles its latch. */
+    fun press(session: TerminalSession, latches: KeyLatches) {
+        when (this) {
+            Ctrl -> latches.ctrl = !latches.ctrl
+            Alt -> latches.alt = !latches.alt
+            else -> {
+                val ctrl = latches.takeCtrl()
+                val alt = latches.takeAlt()
+                val out = text?.let { if (alt) "\u001b$it" else it } ?: session.emulator?.let { emu ->
+                    var mod = if (this == BackTab) KeyHandler.KEYMOD_SHIFT else 0
+                    if (ctrl) mod = mod or KeyHandler.KEYMOD_CTRL
+                    if (alt) mod = mod or KeyHandler.KEYMOD_ALT
+                    KeyHandler.getCode(keyCode, mod, emu.isCursorKeysApplicationMode, emu.isKeypadApplicationMode)
+                } ?: return
+                val bytes = out.toByteArray()
+                session.write(bytes, 0, bytes.size)
+            }
+        }
+    }
+
+    companion object {
+        /** What the row shows until the user picks: what a coding agent asks for most. */
+        val DEFAULT = listOf(Esc, Ctrl, Tab, BackTab, Up, Down, Left, Right, Enter)
+
+        /** A saved list: names another version knew and this one doesn't are dropped. */
+        fun parse(saved: String): List<ExtraKey> =
+            saved.split(',').mapNotNull { name -> entries.firstOrNull { it.name == name } }.distinct()
     }
 }
 

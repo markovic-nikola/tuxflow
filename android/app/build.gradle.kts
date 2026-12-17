@@ -88,6 +88,54 @@ abstract class TuxFlowIcon : DefaultTask() {
     }
 }
 
+/**
+ * The terminal colour themes, generated from the desktop's own table
+ * (TERMINAL_THEMES in tuxflow-core/src/config/palette.rs) into
+ * assets/terminal_themes.json, so the phone offers exactly the desktop's
+ * themes in its order (the first is the default). Each entry of that table
+ * must keep its shape: name, label, foreground, background, cursor, bold
+ * (None or Some), palette of 16.
+ */
+abstract class TuxFlowThemes : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val source: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val rust = source.get().asFile.readText()
+        val table = rust.substringAfter("pub const TERMINAL_THEMES", "").substringBefore("\n];")
+        if (table.isEmpty()) throw GradleException("TuxFlow themes: no TERMINAL_THEMES in $rust")
+        fun str(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        val themes = table.split("TerminalTheme {").drop(1).map { block ->
+            // Rust spells non-ASCII as \u{e9} (the desktop's "Rosé Pine"); decode it.
+            fun field(name: String) = (
+                Regex("""\b$name:\s*"([^"]*)"""").find(block)?.groupValues?.get(1)
+                    ?: throw GradleException("TuxFlow themes: no $name in $block")
+                ).replace(Regex("""\\u\{([0-9a-fA-F]+)\}""")) { String(Character.toChars(it.groupValues[1].toInt(16))) }
+            val bold = Regex("""\bbold:\s*Some\("([^"]*)"\)""").find(block)?.groupValues?.get(1)
+            val palette = Regex(""""(#[0-9A-Fa-f]{6})"""").findAll(block.substringAfter("palette:")).map { it.groupValues[1] }.toList()
+            if (palette.size != 16) throw GradleException("TuxFlow themes: ${field("name")} has ${palette.size} palette colours")
+            val fields = listOf("name", "label", "foreground", "background", "cursor").map { "${str(it)}:${str(field(it))}" } +
+                listOfNotNull(bold?.let { "\"bold\":${str(it)}" }) +
+                "\"palette\":[${palette.joinToString(",") { str(it) }}]"
+            fields.joinToString(",", "{", "}")
+        }
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        File(out, "terminal_themes.json").writeText(themes.joinToString(",\n", "[\n", "\n]\n"))
+    }
+}
+
+val tuxflowThemes = tasks.register<TuxFlowThemes>("tuxflowThemes") {
+    source.set(rootProject.layout.projectDirectory.file("../tuxflow-core/src/config/palette.rs"))
+    outputDir.set(layout.buildDirectory.dir("generated/tuxflowThemes"))
+}
+
 val tuxflowIcon = tasks.register<TuxFlowIcon>("tuxflowIcon") {
     source.set(rootProject.layout.projectDirectory.file("../data/icons/com.tuxflow.TuxFlow.svg"))
     outputDir.set(layout.buildDirectory.dir("generated/tuxflowIcon"))
@@ -96,6 +144,7 @@ val tuxflowIcon = tasks.register<TuxFlowIcon>("tuxflowIcon") {
 androidComponents {
     onVariants { variant ->
         variant.sources.res?.addGeneratedSourceDirectory(tuxflowIcon, TuxFlowIcon::outputDir)
+        variant.sources.assets?.addGeneratedSourceDirectory(tuxflowThemes, TuxFlowThemes::outputDir)
     }
 }
 
@@ -139,6 +188,7 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
+    implementation(libs.compose.material.icons)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.lifecycle.runtime.compose)

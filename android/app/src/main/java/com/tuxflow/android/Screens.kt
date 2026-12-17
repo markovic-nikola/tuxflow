@@ -16,7 +16,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -38,7 +38,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -95,7 +98,7 @@ fun TuxFlowApp(model: AppModel) {
         }
         model.hostKey?.let { HostKeyDialog(model, it) }
         model.starting?.let { StartSheet(model, it) }
-        if (model.choosingFont && model.screen is Screen.Terminal) FontSheet(model)
+        if (model.settingsOpen) SettingsScreen(model)
     }
 }
 
@@ -154,25 +157,7 @@ private fun SetupScreen(model: AppModel) {
                     "~/.ssh/authorized_keys on the server. It limits the key to tuxflow-agents: no shell, no forwarding.",
             )
             Spacer(Modifier.height(12.dp))
-            Text(
-                model.keyLine,
-                color = Color(0xFFCDD6F4),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.5.sp,
-                lineHeight = 17.sp,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Tf.Raised).padding(12.dp),
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("Copy line", Modifier.weight(1f)) {
-                    context.getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(ClipData.newPlainText("authorized_keys line", model.keyLine))
-                }
-                Pill("Share…", Modifier.weight(1f)) {
-                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, model.keyLine)
-                    context.startActivity(Intent.createChooser(send, "Send the key line"))
-                }
-            }
+            KeyLine(model)
             model.problem?.let {
                 Spacer(Modifier.height(14.dp))
                 Text(it, color = Color(0xFFF6A0A0), fontSize = 13.5.sp)
@@ -197,6 +182,32 @@ private fun SetupScreen(model: AppModel) {
                 } else {
                     model.connect()
                 }
+            }
+        }
+    }
+}
+
+/** This device's authorized_keys line, with Copy and Share. */
+@Composable
+internal fun KeyLine(model: AppModel) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            model.keyLine,
+            color = Color(0xFFCDD6F4),
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.5.sp,
+            lineHeight = 17.sp,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Tf.Raised).padding(12.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Copy line", Modifier.weight(1f)) {
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("authorized_keys line", model.keyLine))
+            }
+            Pill("Share…", Modifier.weight(1f)) {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, model.keyLine)
+                context.startActivity(Intent.createChooser(send, "Send the key line"))
             }
         }
     }
@@ -272,7 +283,7 @@ private fun AgentsScreen(model: AppModel) {
                     )
                 }
             }
-            Pill("Server") { model.editServer() }
+            Pill("Settings") { model.openSettings() }
         }
         model.problem?.let { OfflineBanner(it) { model.refresh() } }
         when {
@@ -465,16 +476,16 @@ private fun StartOption(glyph: String, label: String, hint: String, onClick: () 
 @Composable
 private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
     BackHandler { model.closeTerminal() }
-    var ctrl by remember { mutableStateOf(false) }
+    val latches = remember(s.session) { KeyLatches() }
     val context = LocalContext.current
     val density = LocalDensity.current
     fun px(look: TerminalLook) = with(density) { look.size.sp.roundToPx() }
     val viewClient = remember(s.session) {
-        ViewCallbacks(context, { model.terminalView }, { ctrl }, { ctrl = false }) { step ->
+        ViewCallbacks(context, { model.terminalView }, latches) { step ->
             model.changeLook(model.look.copy(size = model.look.size + step))
         }
     }
-    Column(Modifier.fillMaxSize().imePadding().background(Tf.Pane)) {
+    Column(Modifier.fillMaxSize().imePadding().background(model.theme.bg)) {
         Row(
             Modifier.fillMaxWidth().background(Tf.Chrome).padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -489,13 +500,11 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
                 Text(s.agent.title, color = Tf.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Text(s.agent.project, color = Tf.Remote, fontSize = 12.sp)
             }
-            Text(
-                "Aa",
-                color = Tf.Text,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { model.choosingFont = true }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            Icon(
+                Icons.Filled.Settings,
+                contentDescription = "Settings",
+                tint = Tf.Secondary,
+                modifier = Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { model.openSettings() }.padding(10.dp),
             )
         }
         AndroidView(
@@ -528,86 +537,55 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
                 Pill("Back") { model.closeTerminal() }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().background(Tf.Chrome).horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            KeyButton(ExtraKey.Esc.label) { ExtraKey.Esc.send(s.session) }
-            KeyButton("Ctrl", latched = ctrl) { ctrl = !ctrl }
-            for (k in listOf(ExtraKey.Tab, ExtraKey.BackTab, ExtraKey.Up, ExtraKey.Down, ExtraKey.Left, ExtraKey.Right, ExtraKey.Enter)) {
-                KeyButton(k.label) { k.send(s.session) }
-            }
-        }
+        KeyRows(model.look.keys, latches) { it.press(s.session, latches) }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The extra keys, fitted to the width: keys share it (words a little wider
+ * than arrows), wrap onto a second row past [KEYS_PER_ROW], and stop growing
+ * on a tablet. The terminal and Settings' preview draw the same rows.
+ */
 @Composable
-private fun FontSheet(model: AppModel) {
-    val context = LocalContext.current
-    val look = model.look
-    ModalBottomSheet(
-        onDismissRequest = { model.choosingFont = false },
-        // Open whole: half-open hid two fonts and the size row below the fold.
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Tf.Raised,
-    ) {
+internal fun KeyRows(keys: List<ExtraKey>, latches: KeyLatches, onPress: (ExtraKey) -> Unit) {
+    if (keys.isEmpty()) return
+    val rows = if (keys.size <= KEYS_PER_ROW) listOf(keys) else keys.chunked((keys.size + 1) / 2)
+    Box(Modifier.fillMaxWidth().background(Tf.Chrome), contentAlignment = Alignment.Center) {
         Column(
-            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text("Terminal font", color = Tf.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            Text("Pinch the terminal to resize, too.", color = Tf.Secondary, fontSize = 13.sp)
-            Spacer(Modifier.height(4.dp))
-            for (font in TerminalFont.entries) {
-                val chosen = font == look.font
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                        .background(if (chosen) Tf.Remote.copy(alpha = 0.12f) else Tf.Chip)
-                        .border(1.dp, if (chosen) Tf.Remote.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(14.dp))
-                        .clickable(role = Role.RadioButton) { model.changeLook(look.copy(font = font)) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Text(font.label, color = if (chosen) Tf.Remote else Tf.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "claude ~/webshop  il1| O0 {}=>",
-                        color = Color(0xFFCDD6F4),
-                        fontFamily = font.family(context),
-                        // As the terminal draws it: cell by cell, so no ligatures.
-                        style = TextStyle(fontFeatureSettings = "liga 0, calt 0"),
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                    )
+            for (row in rows) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (key in row) {
+                        val latched = (key == ExtraKey.Ctrl && latches.ctrl) || (key == ExtraKey.Alt && latches.alt)
+                        val share = if (key.label.any(Char::isLetter)) 1.3f else 1f
+                        KeyButton(key.label, Modifier.weight(share), latched = latched) { onPress(key) }
+                    }
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Size", color = Tf.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                KeyButton("−") { model.changeLook(look.copy(size = look.size - 1)) }
-                Text("${look.size}", color = Tf.Text, fontSize = 15.sp, modifier = Modifier.width(44.dp), textAlign = TextAlign.Center)
-                KeyButton("+") { model.changeLook(look.copy(size = look.size + 1)) }
-            }
         }
     }
 }
 
+private const val KEYS_PER_ROW = 10
+
 @Composable
-private fun KeyButton(label: String, latched: Boolean = false, onClick: () -> Unit) {
+internal fun KeyButton(label: String, modifier: Modifier = Modifier.width(44.dp), latched: Boolean = false, onClick: () -> Unit) {
     Box(
-        Modifier.heightIn(min = 40.dp).width(if (label.length > 2) 52.dp else 44.dp).clip(RoundedCornerShape(8.dp))
+        modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(8.dp))
             .background(if (latched) Tf.Remote else Tf.Chip)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (latched) Tf.OnRemote else Tf.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = if (latched) Tf.OnRemote else Tf.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
     }
 }
 
 // ---- Small pieces ----------------------------------------------------------
 
 @Composable
-private fun Body(text: String) = Text(text, color = Tf.Secondary, fontSize = 13.5.sp, lineHeight = 20.sp)
+internal fun Body(text: String) = Text(text, color = Tf.Secondary, fontSize = 13.5.sp, lineHeight = 20.sp)
 
 @Composable
 private fun CenterNote(title: String, body: String? = null) {
@@ -644,7 +622,7 @@ private fun Field(label: String, value: String, onChange: (String) -> Unit, type
 }
 
 @Composable
-private fun Pill(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun Pill(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp))
             .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(22.dp))
@@ -654,7 +632,7 @@ private fun Pill(text: String, modifier: Modifier = Modifier, onClick: () -> Uni
 }
 
 @Composable
-private fun Primary(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun Primary(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp))
             .background(if (enabled) Tf.Remote else Tf.Remote.copy(alpha = 0.35f))

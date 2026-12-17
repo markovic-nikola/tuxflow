@@ -1,6 +1,8 @@
 package com.tuxflow.android
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -65,27 +67,52 @@ class Remote(@Volatile var server: Server) {
         return c
     }
 
-    /** Run one non-interactive command and return its output; a failure carries its stderr. */
-    private suspend fun run(command: String): String = withContext(Dispatchers.IO) {
-        client().startSession().use { session ->
-            val cmd = session.exec(command)
-            val out = cmd.inputStream.readBytes().decodeToString()
-            val err = cmd.errorStream.readBytes().decodeToString()
-            cmd.join(10, TimeUnit.SECONDS)
-            val status = cmd.exitStatus
-            if (status != 0) {
-                throw RemoteError(
-                    err.trim().ifEmpty {
-                        if (status == 127) "tuxflow-agents is not installed on ${server.label}. Open a project there in TuxFlow on the desktop once."
-                        else "tuxflow-agents failed (exit $status)"
-                    },
-                )
+    /**
+     * The agent list. Logging in is [client]'s and fails as itself; past it,
+     * anything but JSON from an exit of 0 means the host's tuxflow-agents
+     * predates the app modes: that one ignores --serve and draws its menu
+     * for a terminal that isn't there, then hangs or drops the connection.
+     */
+    suspend fun agents(): AgentList = withContext(Dispatchers.IO) {
+        val c = client()
+        val out = try {
+            c.startSession().use { session ->
+                // A picker waiting on keys that never come would hold the read forever.
+                val watchdog = launch {
+                    delay(ANSWER_WITHIN_MS)
+                    session.close()
+                }
+                try {
+                    val cmd = session.exec("$PICKER --json")
+                    val out = cmd.inputStream.readBytes().decodeToString()
+                    val err = cmd.errorStream.readBytes().decodeToString()
+                    cmd.join(10, TimeUnit.SECONDS)
+                    when (cmd.exitStatus) {
+                        0 -> out
+                        127 -> throw RemoteError(
+                            "tuxflow-agents is not installed on ${server.label}. Open a project there in TuxFlow on the desktop once.",
+                        )
+                        // The current picker's refusals (a key restricted to other modes) say why on stderr.
+                        126 -> throw RemoteError(err.trim().ifEmpty { "${server.label} refused the command." })
+                        else -> throw pickerTooOld()
+                    }
+                } finally {
+                    watchdog.cancel()
+                }
             }
-            out
+        } catch (e: RemoteError) {
+            throw e
+        } catch (_: Exception) {
+            throw pickerTooOld()
         }
+        if (!out.trimStart().startsWith("{")) throw pickerTooOld()
+        AgentList.parse(out)
     }
 
-    suspend fun agents(): AgentList = AgentList.parse(run("$PICKER --json"))
+    private fun pickerTooOld() = RemoteError(
+        "${server.label} has an older tuxflow-agents, without what this app needs. " +
+            "Update TuxFlow on the desktop and open it once: it installs the new one on the server.",
+    )
 
     fun disconnect() {
         closeQuietly()
@@ -100,6 +127,9 @@ class Remote(@Volatile var server: Server) {
     }
 
     companion object {
+        /** How long the agent list may take before the picker counts as one that doesn't answer the app. */
+        private const val ANSWER_WITHIN_MS = 20_000L
+
         const val PICKER = "~/.local/bin/tuxflow-agents"
 
         fun attachCommand(agent: Agent) = "$PICKER --attach '${agent.id}'"

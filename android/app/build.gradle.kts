@@ -11,6 +11,94 @@ val tuxflowVersion: String = Regex("""(?m)^version\s*=\s*"([^"]+)"""")
 val tuxflowVersionCode: Int = tuxflowVersion.split('.').map { it.takeWhile(Char::isDigit).toInt() }
     .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
 
+/**
+ * The launcher icon, generated from the desktop's own icon
+ * (data/icons/com.tuxflow.TuxFlow.svg) so the two can't drift: its gold
+ * square's fill, its transforms and its Tux path become
+ * - drawable/tuxflow_icon: the desktop icon as is, for the app's own screens;
+ * - drawable/ic_launcher_foreground: the Tux alone, shrunk into the adaptive
+ *   icon's safe zone (the launcher masks the 108 dp canvas to its own shape),
+ *   also the monochrome layer of themed icons;
+ * - values/ic_launcher_colors: the gold behind it.
+ * The SVG must keep that shape: one rect, nested translate/scale groups, one path.
+ */
+abstract class TuxFlowIcon : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val source: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val svg = source.get().asFile.readText()
+        fun attr(tag: String, name: String): String =
+            Regex("""\b$name="([^"]*)"""").find(tag)?.groupValues?.get(1)
+                ?: throw GradleException("TuxFlow icon: no $name in $tag")
+        val viewBox = attr(svg.substringBefore(">"), "viewBox").split(Regex("[ ,]+")).map(String::toFloat)
+        val size = viewBox[2]
+        val rect = Regex("<rect[^>]*>").find(svg)?.value ?: throw GradleException("TuxFlow icon: no rect")
+        val path = Regex("<path[^>]*>", RegexOption.DOT_MATCHES_ALL).find(svg)?.value
+            ?: throw GradleException("TuxFlow icon: no path")
+        val (x, y, w, h, rx) = listOf("x", "y", "width", "height", "rx").map { attr(rect, it).toFloat() }
+        val gold = attr(rect, "fill")
+        val ink = attr(path, "fill")
+        val d = attr(path, "d").replace(Regex("\\s+"), " ").trim()
+        // Every transform= on the way to the path, outermost first, one group per operation.
+        val ops = Regex("""transform="([^"]*)"""").findAll(svg.substringBefore("<path")).flatMap { m ->
+            Regex("""(translate|scale)\(([^)]*)\)""").findAll(m.groupValues[1]).map { op ->
+                val n = op.groupValues[2].split(Regex("[ ,]+")).filter(String::isNotEmpty).map(String::toFloat)
+                if (op.groupValues[1] == "translate") {
+                    """<group android:translateX="${n[0]}" android:translateY="${n.getOrElse(1) { 0f }}">"""
+                } else {
+                    """<group android:scaleX="${n[0]}" android:scaleY="${n.getOrElse(1) { n[0] }}">"""
+                }
+            }
+        }.toList()
+        val tux = ops.joinToString("") + """<path android:fillColor="$ink" android:pathData="$d"/>""" +
+            "</group>".repeat(ops.size)
+        fun vector(body: String) = """<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from data/icons/com.tuxflow.TuxFlow.svg by the tuxflowIcon task. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="$size" android:viewportHeight="$size">$body</vector>
+"""
+        val square = "M${x + rx},$y h${w - 2 * rx} a$rx,$rx 0 0 1 $rx,$rx v${h - 2 * rx} a$rx,$rx 0 0 1 -$rx,$rx " +
+            "h${-(w - 2 * rx)} a$rx,$rx 0 0 1 -$rx,-$rx v${-(h - 2 * rx)} a$rx,$rx 0 0 1 $rx,-$rx z"
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        File(out, "drawable").mkdirs()
+        File(out, "values").mkdirs()
+        File(out, "drawable/tuxflow_icon.xml").writeText(vector("""<path android:fillColor="$gold" android:pathData="$square"/>$tux"""))
+        val half = size / 2
+        File(out, "drawable/ic_launcher_foreground.xml").writeText(
+            vector("""<group android:pivotX="$half" android:pivotY="$half" android:scaleX="$SAFE_ZONE" android:scaleY="$SAFE_ZONE">$tux</group>"""),
+        )
+        File(out, "values/ic_launcher_colors.xml").writeText(
+            """<?xml version="1.0" encoding="utf-8"?>
+<resources><color name="ic_launcher_background">$gold</color></resources>
+""",
+        )
+    }
+
+    private companion object {
+        /** How much of the desktop icon's span the Tux keeps inside the launcher's mask. */
+        const val SAFE_ZONE = 0.62f
+    }
+}
+
+val tuxflowIcon = tasks.register<TuxFlowIcon>("tuxflowIcon") {
+    source.set(rootProject.layout.projectDirectory.file("../data/icons/com.tuxflow.TuxFlow.svg"))
+    outputDir.set(layout.buildDirectory.dir("generated/tuxflowIcon"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(tuxflowIcon, TuxFlowIcon::outputDir)
+    }
+}
+
 android {
     namespace = "com.tuxflow.android"
     compileSdk {

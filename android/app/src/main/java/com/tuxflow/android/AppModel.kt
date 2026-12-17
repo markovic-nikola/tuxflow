@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.termux.terminal.TerminalSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,6 +130,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         } catch (e: HostKeyProblem) {
             hostKey = e
             false
+        } catch (e: CancellationException) {
+            // The poll restarting (the screen came back) is not the server's fault.
+            throw e
         } catch (e: Exception) {
             problem = describe(e)
             false

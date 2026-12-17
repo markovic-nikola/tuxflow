@@ -1,5 +1,6 @@
 package com.tuxflow.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -84,7 +85,13 @@ class Remote(@Volatile var server: Server) {
                 }
                 try {
                     val cmd = session.exec("$PICKER --json")
-                    val out = cmd.inputStream.readBytes().decodeToString()
+                    val stream = cmd.inputStream
+                    // The list is JSON from its first byte; the old picker starts
+                    // drawing its menu at once. Judge on that, not after a timeout.
+                    var first = stream.read()
+                    while (first != -1 && first.toChar().isWhitespace()) first = stream.read()
+                    if (first != -1 && first != '{'.code) throw pickerTooOld()
+                    val out = if (first == -1) "" else "{" + stream.readBytes().decodeToString()
                     val err = cmd.errorStream.readBytes().decodeToString()
                     cmd.join(10, TimeUnit.SECONDS)
                     when (cmd.exitStatus) {
@@ -101,6 +108,8 @@ class Remote(@Volatile var server: Server) {
                 }
             }
         } catch (e: RemoteError) {
+            throw e
+        } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             throw pickerTooOld()
@@ -128,7 +137,7 @@ class Remote(@Volatile var server: Server) {
 
     companion object {
         /** How long the agent list may take before the picker counts as one that doesn't answer the app. */
-        private const val ANSWER_WITHIN_MS = 20_000L
+        private const val ANSWER_WITHIN_MS = 15_000L
 
         const val PICKER = "~/.local/bin/tuxflow-agents"
 

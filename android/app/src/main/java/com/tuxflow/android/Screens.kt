@@ -12,6 +12,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -118,10 +120,7 @@ private fun SetupScreen(model: AppModel) {
             .padding(horizontal = 20.dp, vertical = 24.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)).background(Tf.Remote),
-                contentAlignment = Alignment.Center,
-            ) { Text("›", color = Tf.OnRemote, fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+            Image(painterResource(R.drawable.tuxflow_icon), contentDescription = null, modifier = Modifier.size(44.dp))
             Spacer(Modifier.width(12.dp))
             Column {
                 Text("Set up TuxFlow", color = Tf.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold)

@@ -5,7 +5,7 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:label="TuxFlow"
         android:supportsRtl="true"
         android:theme="@style/Theme.TuxFlow">

@@ -91,17 +91,33 @@ impl World {
         cmd
     }
 
-    fn picker(&self, args: &[&str]) -> String {
-        let out = Command::new("bash")
+    /// The picker run once with `args`, and `env` on top of the scratch world.
+    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+        Command::new("bash")
             .arg(&self.picker)
             .args(args)
             .env("HOME", self.home.path())
             .env("TMUX_TMPDIR", self.home.path())
             .env_remove("TMUX")
+            .env("SHELL", "/bin/sh")
             .env("TUXFLOW_TMUX_SOCKET", SOCKET)
             .env("TUXFLOW_LAUNCH_DIR", self.home.path().join(LAUNCH_ROOT))
+            .envs(env.iter().copied())
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    /// What the app reads: `--json`, parsed.
+    fn agents(&self) -> serde_json::Value {
+        serde_json::from_str(&self.picker(&["--json"])).expect("--json is JSON")
+    }
+
+    fn started(&self) -> String {
+        std::fs::read_to_string(self.home.path().join("started")).unwrap_or_default()
+    }
+
+    fn picker(&self, args: &[&str]) -> String {
+        let out = self.run(args, &[]);
         assert!(
             out.status.success(),
             "picker {args:?} failed: {}",
@@ -133,7 +149,7 @@ impl World {
             .write_all(keys.as_bytes())
             .unwrap();
         assert!(child.wait().unwrap().success(), "picker did not quit");
-        std::fs::read_to_string(self.home.path().join("started")).unwrap_or_default()
+        self.started()
     }
 
     fn rang(&self, session: &str) -> bool {
@@ -221,4 +237,111 @@ fn a_running_agent_is_not_asked_which_conversation() {
         .success();
     assert!(ok);
     assert_eq!(world.typing("n1\n2q"), "fresh\n");
+}
+
+/// The app's list: every agent a launch list names, running or not, and
+/// nothing that is not an agent.
+#[test]
+fn the_app_lists_running_and_stopped_agents_as_json() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    let list = world.agents();
+    assert_eq!(list["protocol"], 1);
+    let agents = list["agents"].as_array().unwrap();
+    let titles: Vec<&str> = agents
+        .iter()
+        .map(|a| a["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["claude", "opencode"], "agents only:\n{list}");
+    let claude = &agents[0];
+    assert_eq!(claude["project"], "app");
+    assert_eq!(claude["dir"], "/srv/app");
+    assert_eq!(claude["running"], true);
+    assert!(claude["id"].as_str().unwrap().starts_with('$'), "{claude}");
+    let opencode = &agents[1];
+    assert_eq!(opencode["running"], false);
+    assert!(opencode.get("id").is_none());
+    assert_eq!(opencode["resume"], true);
+    assert_eq!(opencode["pick"], false);
+    assert!(
+        opencode["file"].as_str().unwrap().ends_with(".sh"),
+        "{opencode}"
+    );
+}
+
+/// --start runs the launch file --json named, or the twin asked for, and
+/// refuses anything that is not one of those files.
+#[test]
+fn the_app_starts_an_agent_the_way_it_asked() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    let list = world.agents();
+    let file = list["agents"][1]["file"].as_str().unwrap().to_owned();
+    assert!(
+        world
+            .run(&["--start", &file, "resume"], &[])
+            .status
+            .success()
+    );
+    assert!(world.run(&["--start", &file], &[]).status.success());
+    assert_eq!(world.started(), "resume\nfresh\n");
+    let no_pick = world.run(&["--start", &file, "pick"], &[]);
+    assert_eq!(
+        no_pick.status.code(),
+        Some(3),
+        "opencode has no chooser here"
+    );
+    for bad in ["../../../etc/passwd.sh", "x/../y.sh", "/abs/path.sh"] {
+        let out = world.run(&["--start", bad], &[]);
+        assert_eq!(out.status.code(), Some(2), "{bad} must be refused");
+    }
+    let dev = format!("{}/01-tf-dev-00000002.sh", file.split('/').next().unwrap());
+    assert!(world.home.path().join(LAUNCH_ROOT).join(&dev).exists());
+    let out = world.run(&["--start", &dev], &[]);
+    assert_eq!(out.status.code(), Some(3), "a dev server is not an agent");
+    assert_eq!(world.started(), "resume\nfresh\n", "nothing else ran");
+}
+
+/// A key whose forced command is `tuxflow-agents --serve` reaches the app's
+/// modes and nothing else; with no command it is the picker.
+#[test]
+fn a_serve_key_runs_the_app_modes_and_nothing_else() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    let json = world.run(
+        &["--serve"],
+        &[("SSH_ORIGINAL_COMMAND", "~/.local/bin/tuxflow-agents --json")],
+    );
+    assert!(json.status.success());
+    let list: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(list["agents"].as_array().unwrap().len(), 2);
+    for refused in [
+        "sh -c 'touch $HOME/pwned'",
+        "tuxflow-agents --json; touch $HOME/pwned",
+        "tuxflow-agents --bell tf-claude-00000001",
+        "internal-sftp",
+    ] {
+        let out = world.run(&["--serve"], &[("SSH_ORIGINAL_COMMAND", refused)]);
+        assert_eq!(out.status.code(), Some(126), "{refused} must be refused");
+    }
+    assert!(!world.home.path().join("pwned").exists());
+    // The app quotes for a login shell; --serve takes the same command.
+    let file = list["agents"][1]["file"].as_str().unwrap();
+    let quoted = format!("~/.local/bin/tuxflow-agents --start '{file}' 'resume'");
+    let out = world.run(&["--serve"], &[("SSH_ORIGINAL_COMMAND", &quoted)]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(world.started(), "resume\n");
 }

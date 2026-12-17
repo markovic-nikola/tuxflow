@@ -10,7 +10,9 @@ data class Server(
     val hostKeyType: String? = null,
     val hostKeyFingerprint: String? = null,
 ) {
-    val label: String get() = host.substringBefore('.')
+    /** A hostname's first part ("my-server" of my-server.example.com); an IP address whole. */
+    val label: String
+        get() = if (host.contains(':') || host.all { it.isDigit() || it == '.' }) host else host.substringBefore('.')
 
     companion object {
         private const val FILE = "server"

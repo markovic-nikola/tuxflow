@@ -92,15 +92,10 @@ fun SettingsScreen(model: AppModel) {
             .clickable(remember { MutableInteractionSource() }, indication = null) {},
     ) {
         Row(
-            Modifier.fillMaxWidth().background(Tf.Chrome).padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().background(Tf.Chrome).padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "‹",
-                color = Tf.Text,
-                fontSize = 28.sp,
-                modifier = Modifier.size(44.dp).clickable(role = Role.Button) { model.settingsBack() }.padding(start = 14.dp),
-            )
+            BackButton(Modifier.size(width = 64.dp, height = 56.dp)) { model.settingsBack() }
             Text(page?.title ?: "Settings", color = Tf.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -273,18 +268,9 @@ private fun RepliesPage(model: AppModel) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { Spacer(Modifier.height(4.dp)) }
         hint(
-            "Sent with one tap to an agent waiting for you: from its reply sheet in the agent list, " +
-                "or as a suggestion under Reply on its alert. A reply is typed and then Enter is pressed.",
+            "Suggestions under Reply on an agent's alert, sent with one tap: the reply is typed and Enter is pressed. " +
+                "\"continue\" is always offered; when the agent asks with a numbered menu, the alert also gets its first two options as buttons.",
         )
-        item(key = "built-in") {
-            Caption("BUILT IN")
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "1  2  3 pick a numbered choice · Esc leaves a question · continue",
-                color = Tf.Secondary,
-                fontSize = 13.sp,
-            )
-        }
         item(key = "own") { Caption("YOUR OWN") }
         items(saved, key = { "r-$it" }) { text ->
             val i = saved.indexOf(text)

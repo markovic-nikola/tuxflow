@@ -13,23 +13,42 @@ data class QuickReply(val label: String, val keys: String? = null, val text: Str
     val payload: String get() = keys ?: text.orEmpty()
 
     companion object {
-        /** What an agent asks most: a numbered choice (Claude Code and Codex take the digit), leave, go on. */
-        val BUILT_IN = listOf(
-            QuickReply("1", keys = "1"),
-            QuickReply("2", keys = "2"),
-            QuickReply("3", keys = "3"),
-            QuickReply("Esc", keys = "Escape"),
-            QuickReply("continue", text = "continue"),
-        )
+        /** Offered under an alert's Reply before the user's own. */
+        const val CONTINUE = "continue"
 
         fun typed(text: String) = QuickReply(text, text = text)
 
-        /** The built-in replies, then the user's own, in their order. */
-        fun all(saved: List<String>): List<QuickReply> = BUILT_IN + saved.map(::typed)
+        /**
+         * The numbered menu [screen] asks with, as replies pressing its digits
+         * (Claude Code and Codex pick an option by its number), labelled with
+         * the options; empty when the screen asks nothing of the kind. A menu
+         * is options 1, 2, … in a row with one of them marked as the current
+         * choice (❯ or ›), which is what tells an approval prompt from a
+         * numbered list in an agent's answer. The last such menu wins.
+         */
+        fun menu(screen: String): List<QuickReply> {
+            val option = Regex("""^[\s│┃|]*([❯›>▶])?\s*([1-9])[.)]\s+(.*?)[\s│┃|]*$""")
+            var options = mutableListOf<Pair<String, String>>()
+            var marked = false
+            var menu = emptyList<Pair<String, String>>()
+            for (line in screen.lines()) {
+                val m = option.find(line) ?: continue
+                val (mark, n, label) = m.destructured
+                if (n == "1") {
+                    options = mutableListOf()
+                    marked = false
+                }
+                if (n.toInt() != options.size + 1) continue
+                options += n to label
+                marked = marked || mark.isNotEmpty()
+                if (marked && options.size >= 2) menu = options.toList()
+            }
+            return menu.map { (n, label) -> QuickReply("$n · ${label.take(24)}", keys = n) }
+        }
     }
 }
 
-/** The user's own replies (Settings → Quick replies), texts in their order. */
+/** The user's own replies (Settings → Quick replies): suggestions under an alert's Reply, in their order. */
 object SavedReplies {
     private const val FILE = "replies"
     const val MAX_LENGTH = 500

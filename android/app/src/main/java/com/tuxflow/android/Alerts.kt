@@ -201,13 +201,14 @@ class AlertService : Service() {
     /**
      * An agent that needs the user: its screen's last lines when they have
      * been read, [problem] when a reply from here failed, and the replies —
-     * 1 and 2 as buttons (Android allows three), the rest as suggestions
-     * under Reply, which also takes typing.
+     * the first two options of a menu on its screen as buttons (Android
+     * allows three actions), and Reply, which takes typing and suggests
+     * "continue" and the user's own replies.
      */
     private fun alert(a: Agent, problem: String? = null): Notification {
         val lines = peeks[a.session]
         val text = problem ?: a.summary.ifEmpty { "Needs you" }
-        val choices = (listOf("continue") + SavedReplies.load(this)).distinct().toTypedArray<CharSequence>()
+        val choices = (listOf(QuickReply.CONTINUE) + SavedReplies.load(this)).distinct().toTypedArray<CharSequence>()
         val replies = lastList?.has("send") == true
         return NotificationCompat.Builder(this, ALERTS)
             .setSmallIcon(R.drawable.ic_notification)
@@ -217,8 +218,8 @@ class AlertService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(if (lines != null) listOfNotNull(problem, lines).joinToString("\n") else text))
             .apply {
                 if (replies) {
-                    addAction(replyAction(a, QuickReply.BUILT_IN[0]))
-                    addAction(replyAction(a, QuickReply.BUILT_IN[1]))
+                    // Buttons only for a menu on screen; a finished agent wants words.
+                    for (b in lines?.let(QuickReply::menu).orEmpty().take(2)) addAction(replyAction(a, b))
                     addAction(
                         NotificationCompat.Action.Builder(R.drawable.ic_notification, "Reply", replyIntent(a, null, mutable = true))
                             .addRemoteInput(RemoteInput.Builder(KEY_TEXT).setLabel("Reply to ${a.title}").setChoices(choices).build())
@@ -254,6 +255,7 @@ class AlertService : Service() {
             .putExtra(EXTRA_SESSION, a.session)
             .putExtra(EXTRA_ID, a.id)
             .putExtra(EXTRA_KEYS, r?.keys)
+            .putExtra(EXTRA_LABEL, r?.label)
             .putExtra(EXTRA_TEXT, r?.text)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
         return PendingIntent.getService(this, "${a.session}/${r?.label ?: "typed"}".hashCode(), intent, flags)
@@ -266,7 +268,7 @@ class AlertService : Service() {
         val typed = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_TEXT)?.toString()?.trim()
         val r = when {
             !typed.isNullOrEmpty() -> QuickReply.typed(typed)
-            intent.getStringExtra(EXTRA_KEYS) != null -> QuickReply(intent.getStringExtra(EXTRA_KEYS)!!, keys = intent.getStringExtra(EXTRA_KEYS))
+            intent.getStringExtra(EXTRA_KEYS) != null -> QuickReply(intent.getStringExtra(EXTRA_LABEL) ?: "", keys = intent.getStringExtra(EXTRA_KEYS))
             intent.getStringExtra(EXTRA_TEXT) != null -> QuickReply.typed(intent.getStringExtra(EXTRA_TEXT)!!)
             else -> return
         }
@@ -336,6 +338,7 @@ class AlertService : Service() {
         private const val ACTION_REPLY = "reply"
         private const val EXTRA_ID = "id"
         private const val EXTRA_KEYS = "keys"
+        private const val EXTRA_LABEL = "label"
         private const val EXTRA_TEXT = "text"
         private const val KEY_TEXT = "typed"
         private const val PEEK_LINES = 8

@@ -35,10 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -69,7 +66,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -106,7 +105,6 @@ fun TuxFlowApp(model: AppModel) {
         }
         model.hostKey?.let { HostKeyDialog(model, it) }
         model.starting?.let { StartSheet(model, it) }
-        model.replying?.let { ReplySheet(model, it) }
         if (model.settingsOpen) SettingsScreen(model)
     }
 }
@@ -315,27 +313,34 @@ private fun AgentList(model: AppModel, list: AgentList) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         items(list.waiting(), key = { "w-" + it.file }) { a ->
-            Column(
+            // The whole card opens the terminal; the chip only says so, so it
+            // stays small instead of a full-width button in every waiting card.
+            Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tf.AttentionGround)
-                    .border(1.dp, Tf.Attention.copy(alpha = 0.28f), RoundedCornerShape(14.dp)).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .border(1.dp, Tf.Attention.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                    .clickable(role = Role.Button, onClickLabel = "Open terminal") { model.open(a) }
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("NEEDS YOU · rang ${ago(list.now - a.rang)} ago", color = Tf.Attention, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    buildString { append(a.title); append("  "); append(a.project) },
-                    color = Tf.Text,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (a.summary.isNotBlank()) Text(a.summary, color = Tf.Secondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (list.has("send")) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Primary("Reply", Modifier.weight(1f)) { model.openReply(a) }
-                        Pill("Open terminal") { model.open(a) }
-                    }
-                } else {
-                    Primary("Open terminal", Modifier.fillMaxWidth()) { model.open(a) }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("NEEDS YOU · rang ${ago(list.now - a.rang)} ago", color = Tf.Attention, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = Tf.Text, fontWeight = FontWeight.SemiBold)) { append(a.title) }
+                            withStyle(SpanStyle(color = Tf.Remote, fontSize = 13.sp)) { append("  ${a.project}") }
+                        },
+                        fontSize = 15.sp,
+                    )
+                    if (a.summary.isNotBlank()) Text(a.summary, color = Tf.Secondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "Open",
+                    color = Tf.OnRemote,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(15.dp)).background(Tf.Remote).padding(horizontal = 14.dp, vertical = 6.dp),
+                )
             }
         }
         items(list.projects(), key = { it.dir }) { p ->
@@ -359,11 +364,7 @@ private fun AgentList(model: AppModel, list: AgentList) {
                     )
                     Text("${p.running}/${p.agents.size}", color = Tf.Dim, fontSize = 12.sp)
                 }
-                for (a in p.agents) {
-                    AgentRow(a, list.now) {
-                        if (a.state(list.now) == AgentState.Waiting && list.has("send")) model.openReply(a) else model.open(a)
-                    }
-                }
+                for (a in p.agents) AgentRow(a, list.now) { model.open(a) }
             }
         }
         item { Spacer(Modifier.height(12.dp)) }
@@ -389,7 +390,7 @@ private fun AgentRow(a: Agent, now: Long, onClick: () -> Unit) {
                     AgentState.Working -> "working"
                     AgentState.Idle -> "idle ${ago(now - a.activity)}"
                     AgentState.Stopped -> "stopped"
-                } + if (a.attached > 0) " · open elsewhere" else ""
+                }
                 Text(
                     detail,
                     color = when (state) {
@@ -472,89 +473,6 @@ private fun StartSheet(model: AppModel, a: Agent) {
     }
 }
 
-/**
- * A quick reply to a waiting agent: its screen's last lines first, so the
- * reply answers what is actually asked, then the replies, a line to type
- * one, and the terminal for anything more.
- */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-private fun ReplySheet(model: AppModel, a: Agent) {
-    var typed by remember(a.session) { mutableStateOf("") }
-    val family = model.look.font.family(LocalContext.current)
-    ModalBottomSheet(
-        onDismissRequest = { model.closeReply() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Tf.Raised,
-    ) {
-        Column(
-            Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp).imePadding(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                buildAnnotatedString {
-                    withStyle(SpanStyle(color = Tf.Text, fontWeight = FontWeight.SemiBold)) { append(a.title) }
-                    withStyle(SpanStyle(color = Tf.Remote, fontSize = 13.sp)) { append("  ${a.project}") }
-                },
-                fontSize = 18.sp,
-            )
-            Box(
-                Modifier.fillMaxWidth().heightIn(min = 72.dp, max = 260.dp).clip(RoundedCornerShape(12.dp))
-                    .background(model.theme.bg).border(1.dp, Tf.Hairline, RoundedCornerShape(12.dp)),
-            ) {
-                val peek = model.peek
-                if (peek != null) {
-                    // Scrolled from the bottom: the question is in the last lines.
-                    Text(
-                        peek.ifEmpty { "(nothing on screen)" },
-                        color = model.theme.fg,
-                        fontFamily = family,
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
-                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = true).padding(10.dp),
-                    )
-                } else if (model.replyProblem == null) {
-                    Text("Reading the screen…", color = Tf.Dim, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
-                }
-            }
-            model.replyProblem?.let { Text(it, color = Color(0xFFF6A0A0), fontSize = 13.sp) }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (r in QuickReply.all(model.savedReplies)) {
-                    ReplyChip(r.label, enabled = !model.sending) { model.sendReply(r) }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = typed,
-                    onValueChange = { typed = it.take(SavedReplies.MAX_LENGTH * 8) },
-                    placeholder = { Text("Type a reply", color = Tf.Dim) },
-                    maxLines = 4,
-                    modifier = Modifier.weight(1f),
-                    colors = fieldColors(),
-                )
-                val canSend = typed.isNotBlank() && !model.sending
-                Box(
-                    Modifier.size(48.dp).clip(CircleShape).background(if (canSend) Tf.Remote else Tf.Chip)
-                        .clickable(enabled = canSend, role = Role.Button) { model.sendReply(QuickReply.typed(typed.trim())) },
-                    contentAlignment = Alignment.Center,
-                ) { Text("➤", color = if (canSend) Tf.OnRemote else Tf.Dim, fontSize = 18.sp) }
-            }
-            Pill("Open terminal", Modifier.align(Alignment.CenterHorizontally)) { model.replyInTerminal() }
-        }
-    }
-}
-
-@Composable
-private fun ReplyChip(label: String, enabled: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.heightIn(min = 40.dp).widthIn(min = 48.dp).clip(RoundedCornerShape(20.dp)).background(Tf.Chip)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = if (enabled) Tf.Text else Tf.Dim, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
 @Composable
 private fun StartOption(glyph: String, label: String, hint: String, onClick: () -> Unit) {
     Row(
@@ -596,12 +514,7 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
             Modifier.fillMaxWidth().height(36.dp).background(Tf.Chrome),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                Modifier.fillMaxHeight().width(64.dp).clickable(role = Role.Button) { model.closeTerminal() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("‹", color = Tf.Text, fontSize = 26.sp, modifier = Modifier.offset(y = (-2).dp))
-            }
+            BackButton(Modifier.fillMaxHeight().width(64.dp)) { model.closeTerminal() }
             Text(
                 buildAnnotatedString {
                     withStyle(SpanStyle(color = Tf.Text, fontWeight = FontWeight.SemiBold)) { append(s.agent.title) }
@@ -737,6 +650,30 @@ internal fun fieldColors() = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = Tf.Raised,
     unfocusedContainerColor = Tf.Raised,
 )
+
+/**
+ * Back, as the desktop draws it (Adwaita's go-previous): a chevron of even
+ * stroke with round ends, centred in a target as large as [modifier] makes it.
+ * A "‹" in the UI font was thin, sat low and changed with the font.
+ */
+@Composable
+internal fun BackButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(modifier.clickable(role = Role.Button, onClickLabel = "Back", onClick = onClick), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(18.dp)) {
+            val w = size.width
+            val h = size.height
+            drawPath(
+                Path().apply {
+                    moveTo(w * 0.64f, h * 0.16f)
+                    lineTo(w * 0.30f, h * 0.50f)
+                    lineTo(w * 0.64f, h * 0.84f)
+                },
+                color = Tf.Text,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}
 
 @Composable
 internal fun Pill(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {

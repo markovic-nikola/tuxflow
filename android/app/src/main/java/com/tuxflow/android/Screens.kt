@@ -35,11 +35,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -489,25 +492,28 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
         }
     }
     Column(Modifier.fillMaxSize().imePadding().background(model.theme.bg)) {
+        // One slim line: the terminal gets the height. The back target spans
+        // the bar's height and a thumb's width, the agent and its project
+        // share the line, and Settings stays on the list (Back gets there).
         Row(
-            Modifier.fillMaxWidth().background(Tf.Chrome).padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().height(36.dp).background(Tf.Chrome),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "‹",
-                color = Tf.Text,
-                fontSize = 28.sp,
-                modifier = Modifier.size(44.dp).clickable(role = Role.Button) { model.closeTerminal() }.padding(start = 14.dp),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(s.agent.title, color = Tf.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(s.agent.project, color = Tf.Remote, fontSize = 12.sp)
+            Box(
+                Modifier.fillMaxHeight().width(64.dp).clickable(role = Role.Button) { model.closeTerminal() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("‹", color = Tf.Text, fontSize = 26.sp, modifier = Modifier.offset(y = (-2).dp))
             }
-            Icon(
-                Icons.Filled.Settings,
-                contentDescription = "Settings",
-                tint = Tf.Secondary,
-                modifier = Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { model.openSettings() }.padding(10.dp),
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = Tf.Text, fontWeight = FontWeight.SemiBold)) { append(s.agent.title) }
+                    withStyle(SpanStyle(color = Tf.Remote, fontSize = 12.sp)) { append("  ${s.agent.project}") }
+                },
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
             )
         }
         AndroidView(

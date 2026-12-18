@@ -531,6 +531,14 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
             },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
+        if (model.reconnecting && model.endedWith == null) {
+            Row(
+                Modifier.fillMaxWidth().background(Tf.Chrome).padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Connection lost · reconnecting…", color = Tf.Secondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            }
+        }
         model.endedWith?.let { code ->
             Row(
                 Modifier.fillMaxWidth().background(Tf.Crashed.copy(alpha = 0.12f)).padding(horizontal = 14.dp, vertical = 8.dp),

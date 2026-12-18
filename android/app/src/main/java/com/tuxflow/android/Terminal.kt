@@ -16,8 +16,10 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.connection.channel.direct.SessionChannel
@@ -27,18 +29,33 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "TuxFlowTerminal"
 
+/** How long a terminal keeps trying to get back to its agent before it says the connection is lost. */
+private const val RECONNECT_FOR_MS = 90_000L
+
 /**
  * One terminal on the server: `command` (an attach or a start) run with a pty
  * over the shared connection. The channel opens when the terminal first
  * learns its size, so tmux draws for the right width from the first frame.
+ *
+ * A channel that ends without an exit status lost its connection rather than
+ * its agent: Android cuts the sockets of an app in the background, so every
+ * return from a locked phone found the terminal "ended" while the agent ran
+ * on. Then the transport reconnects and runs what [reattach] returns, an
+ * attach to the same session (never the first command again: a `--start`
+ * would start a second agent), retrying for [RECONNECT_FOR_MS]. [reattach]
+ * returns null once the agent is gone, and throws while the server can't be
+ * reached. [onLink] says when the link is down and back up.
  */
 class SshTransport(
     private val remote: Remote,
     private val command: String,
     private val scope: CoroutineScope,
+    private val reattach: suspend () -> String?,
+    private val onLink: (up: Boolean) -> Unit,
 ) : TerminalSession.Transport {
     lateinit var session: TerminalSession
     private val opened = AtomicBoolean()
+    @Volatile private var closed = false
     @Volatile private var channel: Session? = null
     @Volatile private var out: OutputStream? = null
     @Volatile private var size = IntArray(4)
@@ -60,33 +77,74 @@ class SshTransport(
     }
 
     private suspend fun pump() {
-        try {
-            val first = size
-            val ch = remote.client().startSession()
-            ch.allocatePTY("xterm-256color", first[0], first[1], first[2], first[3], emptyMap())
-            val cmd = ch.exec(command)
-            channel = ch
-            out = cmd.outputStream
-            // A resize that landed while the channel was opening.
-            val now = size
-            if (!now.contentEquals(first)) {
-                (ch as? SessionChannel)?.changeWindowDimensions(now[0], now[1], now[2], now[3])
+        var next = command
+        while (true) {
+            val status = runOnce(next)
+            if (status != null || closed) {
+                session.transportClosed(status ?: -1)
+                return
             }
-            val buf = ByteArray(16 * 1024)
-            val input = cmd.inputStream
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                if (n > 0) session.feed(buf, 0, n)
-            }
-            cmd.join()
-            session.transportClosed(cmd.exitStatus ?: -1)
-        } catch (e: Exception) {
-            Log.w(TAG, "terminal channel failed", e)
-            val msg = "\r\n\u001b[31m${e.message ?: e.javaClass.simpleName}\u001b[0m\r\n".toByteArray()
-            session.feed(msg, 0, msg.size)
-            session.transportClosed(-1)
+            onLink(false)
+            next = reconnect() ?: return
+            onLink(true)
         }
+    }
+
+    /** Runs `command` until its channel ends: its exit status, or null when the link dropped. */
+    private suspend fun runOnce(command: String): Int? = try {
+        val first = size
+        val ch = remote.client().startSession()
+        ch.allocatePTY("xterm-256color", first[0], first[1], first[2], first[3], emptyMap())
+        val cmd = ch.exec(command)
+        channel = ch
+        out = cmd.outputStream
+        // A resize that landed while the channel was opening.
+        val now = size
+        if (!now.contentEquals(first)) {
+            (ch as? SessionChannel)?.changeWindowDimensions(now[0], now[1], now[2], now[3])
+        }
+        val buf = ByteArray(16 * 1024)
+        val input = cmd.inputStream
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (n > 0) session.feed(buf, 0, n)
+        }
+        cmd.join()
+        cmd.exitStatus
+    } catch (e: Exception) {
+        Log.w(TAG, "terminal channel failed", e)
+        null
+    }
+
+    /** The command that takes the terminal back to its agent, or null once that is not to be. */
+    private suspend fun reconnect(): String? {
+        val until = System.currentTimeMillis() + RECONNECT_FOR_MS
+        var wait = 0L
+        var last: Exception? = null
+        while (!closed) {
+            delay(wait)
+            wait = (wait * 2).coerceIn(1_000, 8_000)
+            remote.disconnect()
+            try {
+                return reattach() ?: null.also { end("The agent is no longer running.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                last = e
+                Log.w(TAG, "reconnect failed", e)
+            }
+            if (System.currentTimeMillis() > until) break
+        }
+        if (!closed) end("Lost the connection: ${last?.message ?: "the server does not answer"}")
+        return null
+    }
+
+    /** Ends the terminal with `why` in red as its last line. */
+    private fun end(why: String) {
+        val msg = "\r\n\u001b[31m$why\u001b[0m\r\n".toByteArray()
+        session.feed(msg, 0, msg.size)
+        session.transportClosed(-1)
     }
 
     override fun write(data: ByteArray, offset: Int, count: Int) {
@@ -100,6 +158,7 @@ class SshTransport(
     }
 
     override fun close() {
+        closed = true
         scope.launch(Dispatchers.IO) {
             try {
                 channel?.close()

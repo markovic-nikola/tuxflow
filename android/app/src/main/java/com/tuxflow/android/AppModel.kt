@@ -222,8 +222,20 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     private fun openTerminal(agent: Agent, command: String) {
         val r = remote ?: return
-        val transport = SshTransport(r, command, viewModelScope)
         lateinit var session: TerminalSession
+        val transport = SshTransport(
+            r,
+            command,
+            viewModelScope,
+            reattach = {
+                r.agents().agents.firstOrNull { it.session == agent.session && it.running }?.let(Remote::attachCommand)
+            },
+            onLink = { up ->
+                viewModelScope.launch {
+                    if ((screen as? Screen.Terminal)?.session === session) reconnecting = !up
+                }
+            },
+        )
         session = TerminalSession(
             5000,
             SessionCallbacks(getApplication(), { terminalView }, { status -> ended(session, status) }, { onBell() }),
@@ -233,8 +245,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         AlertService.dismiss(getApplication(), agent.session)
         stopPolling()
         endedWith = null
+        reconnecting = false
         screen = Screen.Terminal(agent, command, session)
     }
+
+    /** The open terminal lost its connection and is getting back to its agent. */
+    var reconnecting by mutableStateOf(false)
+        private set
 
     /** How the open terminal's channel ended, when it ended badly; the screen says so and waits. */
     var endedWith by mutableStateOf<Int?>(null)
@@ -242,6 +259,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     private fun ended(session: TerminalSession, status: Int) {
         if ((screen as? Screen.Terminal)?.session !== session) return
+        reconnecting = false
         // 0 is a detach (Ctrl+b d) or an agent that finished: back to the list.
         if (status == 0) closeTerminal() else endedWith = status
     }
@@ -254,6 +272,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         (screen as? Screen.Terminal)?.session?.finishIfRunning()
         terminalView = null
         endedWith = null
+        reconnecting = false
         screen = Screen.Agents
         refresh()
     }

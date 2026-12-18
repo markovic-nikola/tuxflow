@@ -524,8 +524,18 @@ json_str() {
 
 emit_json() {
     local now f d session title key id name path attached activity host summary rang sep=""
-    local -A sid=() sact=() satt=() ssum=() pname=() pdir=()
+    local -A sid=() sact=() satt=() ssum=() pname=() pdir=() rank=()
+    local line n=0
     now=$(date +%s)
+    # Where the desktop's sidebar shows each project (launch.rs
+    # order_script), handed on as "rank" so the app lists them that way.
+    if known "$LAUNCH/order"; then
+        while IFS= read -r line; do
+            [[ -z $line || $line == \#* ]] && continue
+            rank[$LAUNCH/$line]=$n
+            n=$((n + 1))
+        done <"$LAUNCH/order"
+    fi
     while IFS='|' read -r id name path attached activity host summary; do
         sid[$name]=$id
         sact[$name]=$activity
@@ -559,6 +569,7 @@ emit_json() {
         else
             printf ',"running":false'
         fi
+        [[ -n ${rank[$d]+x} ]] && printf ',"rank":%d' "${rank[$d]}"
         printf ',"rang":%d,"resume":%s,"pick":%s}' "${rang:-0}" \
             "$([[ -f ${f%.sh}.resume ]] && echo true || echo false)" \
             "$([[ -f ${f%.sh}.pick ]] && echo true || echo false)"
@@ -579,7 +590,9 @@ app_attach() {
         app_fail "that session just ended" 3
     rm -f "$RANG/$name"
     prime
-    exec tmux -L "$SOCK" attach -t "$id"
+    # -u: the app's ssh sends no locale and a host sets none for it, and
+    # tmux then draws every glyph past ASCII (emoji, ❯) as "_".
+    exec tmux -u -L "$SOCK" attach -t "$id"
 }
 
 # The session a quick reply or a peek is for, by the id --json handed out.
@@ -776,7 +789,7 @@ while true; do
         # Target the session id, not the name: names are reused across runs.
         rm -f "$RANG/${names[key - 1]}"
         prime
-        tmux -L "$SOCK" attach -t "${ids[key - 1]}" 2>/dev/null ||
+        tmux -u -L "$SOCK" attach -t "${ids[key - 1]}" 2>/dev/null ||
             msg="That session just ended."
     else
         msg="No session $key."

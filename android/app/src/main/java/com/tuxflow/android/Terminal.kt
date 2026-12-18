@@ -94,6 +94,11 @@ class SshTransport(
     private suspend fun runOnce(command: String): Int? = try {
         val first = size
         val ch = remote.client().startSession()
+        // tmux takes a client for UTF-8 only by its locale, and a host sets
+        // none for a client that sends none (sshj sends none): emoji and
+        // every glyph past ASCII arrived as "_". Ubuntu's sshd accepts LANG;
+        // a host that refuses it is covered by the picker's `tmux -u`.
+        runCatching { ch.setEnvVar("LANG", "C.UTF-8") }
         ch.allocatePTY("xterm-256color", first[0], first[1], first[2], first[3], emptyMap())
         val cmd = ch.exec(command)
         channel = ch
@@ -221,6 +226,17 @@ class SessionCallbacks(
     override fun logStackTrace(tag: String, e: Exception) { Log.e(tag, "error", e) }
 }
 
+/** Shows the soft keyboard for [view], or hides it when [shown]. */
+fun toggleKeyboard(view: TerminalView, shown: Boolean) {
+    val imm = view.context.getSystemService(InputMethodManager::class.java)
+    if (shown) {
+        imm.hideSoftInputFromWindow(view.windowToken, 0)
+    } else {
+        view.requestFocus()
+        imm.showSoftInput(view, 0)
+    }
+}
+
 /**
  * The view-side callbacks. Ctrl and Alt come from the extra-keys row (latched
  * for one key, as Termux's own extra keys do); Back stays Back, so a hardware
@@ -238,13 +254,24 @@ class ViewCallbacks(
         stepSize(if (scale > 1f) 1 else -1)
         return 1f
     }
+    /**
+     * A tap is a click and nothing more: agents run in tmux with the mouse
+     * on, so the view has already sent it (Claude Code picks an option by
+     * it), and a keyboard opening over half the screen as well got in the
+     * way. The key row's ⌨ ([toggleKeyboard]) opens it.
+     */
     override fun onSingleTapUp(e: MotionEvent) {
-        val v = view() ?: return
-        v.requestFocus()
-        context.getSystemService(InputMethodManager::class.java).showSoftInput(v, 0)
+        view()?.apply {
+            requestFocus()
+            // The click may have moved the agent's cursor.
+            resetKeyboardInput()
+        }
     }
     override fun shouldBackButtonBeMappedToEscape() = false
     override fun shouldEnforceCharBasedInput() = true
+
+    /** The keyboard types live (vendored patch 2), so its microphone and swipe work. */
+    override fun shouldSendComposingLive() = true
     override fun shouldUseCtrlSpaceWorkaround() = false
     override fun isTerminalViewSelected() = true
     override fun copyModeChanged(copyMode: Boolean) {}
@@ -337,11 +364,19 @@ enum class ExtraKey(val label: String, val hint: String, private val keyCode: In
 
     companion object {
         /** What the row shows until the user picks: what a coding agent asks for most. */
-        val DEFAULT = listOf(Esc, Ctrl, Tab, BackTab, Up, Down, Left, Right, Enter)
+        val DEFAULT = listOf(Esc, Ctrl, Tab, Alt, Up, Down, Left, Right, Enter)
 
-        /** A saved list: names another version knew and this one doesn't are dropped. */
+        /** The default until 2026-12-18, with ⇧Tab where Alt is now. */
+        private val OLD_DEFAULT = listOf(Esc, Ctrl, Tab, BackTab, Up, Down, Left, Right, Enter)
+
+        /**
+         * A saved list: names another version knew and this one doesn't are
+         * dropped. Settings saves the row with every look change, so the old
+         * default sits in prefs the user never chose; it reads as today's.
+         */
         fun parse(saved: String): List<ExtraKey> =
             saved.split(',').mapNotNull { name -> entries.firstOrNull { it.name == name } }.distinct()
+                .let { if (it == OLD_DEFAULT) DEFAULT else it }
     }
 }
 

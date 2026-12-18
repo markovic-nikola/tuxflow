@@ -3,10 +3,11 @@ package com.tuxflow.android
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
+import android.provider.Settings
+import android.media.RingtoneManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -85,11 +86,33 @@ class AlertService : Service() {
     @Volatile private var lastList: AgentList? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
+    /** Listening, as the app asked; a reply tapped on an alert after it closed starts the service without. */
+    private var watching = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         createChannels(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_REPLY -> reply(intent) { if (!watching) stopSelf(startId) }
+            else -> {
+                if (watching && intent?.action == ACTION_RESTART) {
+                    // The delay changed: drop the connection, and listen again with the new one.
+                    remote?.disconnect()
+                    wake.trySend(Unit)
+                }
+                if (!watching) watch()
+            }
+        }
+        return if (watching) START_STICKY else START_NOT_STICKY
+    }
+
+    private fun watch() {
+        watching = true
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         ServiceCompat.startForeground(this, WATCHING_ID, watching("Connecting…"), type)
         netCallback = object : ConnectivityManager.NetworkCallback() {
@@ -100,14 +123,14 @@ class AlertService : Service() {
         scope.launch { listen() }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_RESTART) {
-            // The delay changed: drop the connection, and listen again with the new one.
-            remote?.disconnect()
-            wake.trySend(Unit)
-        }
-        if (intent?.action == ACTION_REPLY) reply(intent)
-        return START_STICKY
+    /**
+     * Swiped out of recent apps: alerts end with the app, connection and its
+     * "Alerts" notification too, until the app is opened again. An alert
+     * already up stays, and its replies still work.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -203,19 +226,23 @@ class AlertService : Service() {
      * been read, [problem] when a reply from here failed, and the replies —
      * the first two options of a menu on its screen as buttons (Android
      * allows three actions), and Reply, which takes typing and suggests
-     * "continue" and the user's own replies.
+     * the user's own saved replies (none built in).
      */
     private fun alert(a: Agent, problem: String? = null): Notification {
         val lines = peeks[a.session]
         val text = problem ?: a.summary.ifEmpty { "Needs you" }
-        val choices = (listOf(QuickReply.CONTINUE) + SavedReplies.load(this)).distinct().toTypedArray<CharSequence>()
+        val choices = SavedReplies.load(this).distinct().toTypedArray<CharSequence>()
         val replies = lastList?.has("send") == true
         return NotificationCompat.Builder(this, ALERTS)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(Tf.Remote.toArgb())
             .setContentTitle("${a.title} · ${a.project}")
             .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(if (lines != null) listOfNotNull(problem, lines).joinToString("\n") else text))
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    lines?.let(AgentScreen::tidy)?.ifEmpty { null }?.let { listOfNotNull(problem, it).joinToString("\n") } ?: text,
+                ),
+            )
             .apply {
                 if (replies) {
                     // Buttons only for a menu on screen; a finished agent wants words.
@@ -262,34 +289,38 @@ class AlertService : Service() {
     }
 
     /** A reply from an alert: sent over this service's own connection, and the alert goes once it lands. */
-    private fun reply(intent: Intent) {
-        val session = intent.getStringExtra(EXTRA_SESSION) ?: return
-        val id = intent.getStringExtra(EXTRA_ID) ?: return
+    /** Sends the reply [intent] carries, then [done] (at once when it carries none). */
+    private fun reply(intent: Intent, done: () -> Unit) {
+        val session = intent.getStringExtra(EXTRA_SESSION)
+        val id = intent.getStringExtra(EXTRA_ID)
         val typed = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_TEXT)?.toString()?.trim()
         val r = when {
             !typed.isNullOrEmpty() -> QuickReply.typed(typed)
             intent.getStringExtra(EXTRA_KEYS) != null -> QuickReply(intent.getStringExtra(EXTRA_LABEL) ?: "", keys = intent.getStringExtra(EXTRA_KEYS))
             intent.getStringExtra(EXTRA_TEXT) != null -> QuickReply.typed(intent.getStringExtra(EXTRA_TEXT)!!)
-            else -> return
+            else -> null
         }
-        val server = Server.load(this) ?: return
+        val server = Server.load(this)
+        if (session == null || id == null || r == null || server == null) return done()
         scope.launch(Dispatchers.IO) {
             val nm = NotificationManagerCompat.from(this@AlertService)
+            val title = lastList?.agents?.firstOrNull { it.session == session }?.let { "${it.title} · ${it.project}" }
             try {
                 (remote ?: Remote(server)).send(id, r)
                 // Cancelling alone is not enough after a typed reply: Android 15
                 // keeps a notification it was replied in on screen until the app
                 // posts to it again. So it says what was sent and times out itself.
-                val a = lastList?.agents?.firstOrNull { it.session == session }
-                if (canNotify(this@AlertService)) nm.notify(session, ALERT_ID, sent(a?.let { "${it.title} · ${it.project}" } ?: "Sent", r.label))
+                if (canNotify(this@AlertService)) nm.notify(session, ALERT_ID, sent(title ?: "Sent", r.label))
                 delay(SENT_SHOWN_MS)
                 nm.cancel(session, ALERT_ID)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Back as it was, saying why, so the reply can be tried again or made in the app.
-                val a = lastList?.agents?.firstOrNull { it.session == session } ?: return@launch
-                if (canNotify(this@AlertService)) nm.notify(session, ALERT_ID, alert(a, "Not sent: ${e.message ?: e.javaClass.simpleName}"))
+                val a = lastList?.agents?.firstOrNull { it.session == session }
+                if (a != null && canNotify(this@AlertService)) nm.notify(session, ALERT_ID, alert(a, "Not sent: ${e.message ?: e.javaClass.simpleName}"))
+            } finally {
+                done()
             }
         }
     }
@@ -341,7 +372,8 @@ class AlertService : Service() {
         private const val EXTRA_LABEL = "label"
         private const val EXTRA_TEXT = "text"
         private const val KEY_TEXT = "typed"
-        private const val PEEK_LINES = 8
+        /** Enough for [AgentScreen.SHOWN] lines once the TUI's furniture is dropped. */
+        private const val PEEK_LINES = 30
         private const val SENT_SHOWN_MS = 2_500L
         const val EXTRA_SESSION = "session"
 
@@ -365,6 +397,28 @@ class AlertService : Service() {
             NotificationManagerCompat.from(context).cancel(session, ALERT_ID)
         }
 
+        /**
+         * The alert sound's name as the device calls it, "Silent" for none.
+         * Android keeps a channel's sound for the user to change, so this
+         * only reads it; [soundSettings] is where it is picked.
+         */
+        fun soundName(context: Context): String {
+            createChannels(context)
+            val uri = context.getSystemService(NotificationManager::class.java).getNotificationChannel(ALERTS)?.sound
+                ?: return "Silent"
+            return runCatching { RingtoneManager.getRingtone(context, uri)?.getTitle(context) }.getOrNull() ?: "Default"
+        }
+
+        /** The system page for the alert channel, whose Sound entry lists the device's sounds. */
+        fun soundSettings(context: Context) {
+            createChannels(context)
+            context.startActivity(
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, ALERTS),
+            )
+        }
+
         fun canNotify(context: Context): Boolean =
             Build.VERSION.SDK_INT < 33 ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -382,15 +436,6 @@ class AlertService : Service() {
                     setShowBadge(false)
                 },
             )
-        }
-    }
-}
-
-/** Brings the listener back after a reboot or an app update. */
-class AlertBoot : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            AlertService.sync(context)
         }
     }
 }

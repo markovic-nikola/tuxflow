@@ -35,10 +35,38 @@ data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, 
     /** Whether the server's tuxflow-agents has `--[mode]`. */
     fun has(mode: String): Boolean = mode in (can ?: before(protocol))
 
-    /** Projects with their agents, running projects first, then by name. */
+    /**
+     * Projects with their agents: those with an agent waiting on the user
+     * first (what the app is usually opened for; the list has no card of
+     * its own for them), then the desktop sidebar's order where the server
+     * says it (`rank`); otherwise — a project another machine published,
+     * or a server from before ranks — after those, running first, then by
+     * name.
+     */
     fun projects(): List<Project> = agents.groupBy { it.project to it.dir }
         .map { (k, v) -> Project(k.first, k.second, v) }
-        .sortedWith(compareBy<Project> { it.running == 0 }.thenBy { it.name.lowercase() })
+        .sortedWith(
+            compareBy<Project> { !it.waiting(now) }
+                .thenBy { it.rank ?: Int.MAX_VALUE }
+                .thenBy { it.running == 0 }
+                .thenBy { it.name.lowercase() },
+        )
+
+    /**
+     * [projects] narrowed to [query] as the desktop's sidebar filter narrows
+     * its sidebar: a project whose name matches keeps every agent, otherwise
+     * only the agents whose name or summary match, and a project left with
+     * none is dropped. Case is ignored; a blank query keeps everything.
+     */
+    fun projects(query: String): List<Project> {
+        val q = query.trim()
+        if (q.isEmpty()) return projects()
+        return projects().mapNotNull { p ->
+            if (p.name.contains(q, ignoreCase = true)) return@mapNotNull p
+            val agents = p.agents.filter { it.title.contains(q, ignoreCase = true) || it.summary.contains(q, ignoreCase = true) }
+            if (agents.isEmpty()) null else p.copy(agents = agents)
+        }
+    }
 
     fun waiting(): List<Agent> = agents.filter { it.state(now) == AgentState.Waiting }
 }
@@ -60,6 +88,8 @@ data class Agent(
     val summary: String = "",
     /** When its bell last rang and nobody has answered since, else 0. */
     val rang: Long = 0,
+    /** Its project's place in the desktop's sidebar; absent when unknown. */
+    val rank: Int? = null,
     val resume: Boolean = false,
     val pick: Boolean = false,
 ) {
@@ -80,6 +110,8 @@ enum class AgentState { Waiting, Working, Idle, Stopped }
 
 data class Project(val name: String, val dir: String, val agents: List<Agent>) {
     val running: Int get() = agents.count { it.running }
+    val rank: Int? get() = agents.firstNotNullOfOrNull { it.rank }
+    fun waiting(now: Long): Boolean = agents.any { it.state(now) == AgentState.Waiting }
 }
 
 /** Something the server said no to, in words for the user. */

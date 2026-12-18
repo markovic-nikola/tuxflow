@@ -6,7 +6,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 use tuxflow_core::remote::launch::{
-    LAUNCH_ROOT, LaunchEntry, PICKER, project_dir_name, publish_script,
+    LAUNCH_ROOT, LaunchEntry, PICKER, order_script, project_dir_name, publish_script,
 };
 
 fn has_tmux() -> bool {
@@ -310,6 +310,24 @@ fn the_app_lists_running_and_stopped_agents_as_json() {
         opencode["file"].as_str().unwrap().ends_with(".sh"),
         "{opencode}"
     );
+    assert!(
+        claude.get("rank").is_none(),
+        "no order published yet: {claude}"
+    );
+
+    // The desktop's sidebar order: another project above this one.
+    let order = order_script(&["ssh://box/srv/other".into(), "ssh://box/srv/app".into()]);
+    let ok = Command::new("sh")
+        .arg("-c")
+        .arg(order)
+        .env("HOME", world.home.path())
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let list = world.agents();
+    for a in list["agents"].as_array().unwrap() {
+        assert_eq!(a["rank"], 1, "the project's place in the sidebar: {a}");
+    }
 }
 
 /// --start runs the launch file --json named, or the twin asked for, and

@@ -269,7 +269,7 @@ private fun RepliesPage(model: AppModel) {
         item { Spacer(Modifier.height(4.dp)) }
         hint(
             "Suggestions under Reply on an agent's alert, sent with one tap: the reply is typed and Enter is pressed. " +
-                "\"continue\" is always offered; when the agent asks with a numbered menu, the alert also gets its first two options as buttons.",
+                "When the agent asks with a numbered menu, the alert also gets its first two options as buttons.",
         )
         item(key = "own") { Caption("YOUR OWN") }
         items(saved, key = { "r-$it" }) { text ->
@@ -345,6 +345,7 @@ private fun AlertsPage(model: AppModel) {
         if (granted) model.changeAlerts(alerts.copy(enabled = true))
     }
     val pkg = context.packageName
+    val sound = remember(resumed) { AlertService.soundName(context) }
     val unrestricted = remember(resumed) {
         context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(pkg)
     }
@@ -393,7 +394,8 @@ private fun AlertsPage(model: AppModel) {
         item {
             Text(
                 "Your phone keeps one connection to your server, with the same key, and buzzes when an agent has rung and nobody " +
-                    "answered it, at your desk or here. No other service is involved.",
+                    "answered it, at your desk or here. No other service is involved. Alerts run while the app is open or in your recent " +
+                    "apps; swiping it away ends them, and the connection, until you open it again.",
                 color = Tf.Secondary,
                 fontSize = 13.sp,
             )
@@ -416,6 +418,26 @@ private fun AlertsPage(model: AppModel) {
         item {
             Text(
                 "How long a bell goes unanswered before the phone buzzes. Answering it anywhere first means no buzz.",
+                color = Tf.Secondary,
+                fontSize = 13.sp,
+            )
+        }
+        item { Caption("SOUND") }
+        item {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tf.Card)
+                    .clickable(role = Role.Button) { AlertService.soundSettings(context) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Alert sound", color = Tf.Text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Text(sound, color = Tf.Secondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+                Text("  ›", color = Tf.Dim, fontSize = 18.sp)
+            }
+        }
+        item {
+            Text(
+                "Android keeps a notification's sound in its own settings: pick one under Sound there, from the sounds on this phone.",
                 color = Tf.Secondary,
                 fontSize = 13.sp,
             )

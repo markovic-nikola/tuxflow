@@ -12,6 +12,7 @@ bouncycastle = "1.87"
 annotation = "1.11.0"
 
 [libraries]
+junit = { group = "junit", name = "junit", version = "4.13.2" }
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
 compose-ui = { group = "androidx.compose.ui", name = "ui" }
 compose-material3 = { group = "androidx.compose.material3", name = "material3" }

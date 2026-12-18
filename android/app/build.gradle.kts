@@ -241,4 +241,5 @@ dependencies {
     implementation(libs.serialization.json)
     implementation(libs.sshj)
     implementation(libs.bcprov)
+    testImplementation(libs.junit)
 }

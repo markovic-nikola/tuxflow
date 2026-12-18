@@ -32,6 +32,12 @@ public interface TerminalViewClient {
 
     boolean shouldEnforceCharBasedInput();
 
+    /**
+     * Patch 2: take the keyboard's text as live input (TerminalView.LiveInput)
+     * so voice typing, swipe and suggestions work. Off: upstream's behaviour.
+     */
+    default boolean shouldSendComposingLive() { return false; }
+
     boolean shouldUseCtrlSpaceWorkaround();
 
     boolean isTerminalViewSelected();

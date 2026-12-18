@@ -13,6 +13,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Editable;
+import android.view.inputmethod.InputMethodManager;
+import android.text.Selection;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.AttributeSet;
@@ -303,7 +305,12 @@ public final class TerminalView extends View {
         // an alternate view is not selected, like an EditText. This is necessary if an activity is
         // initially started with the alternate view or if activity is returned to from another app
         // and the alternate view was the one selected the last time.
-        if (mClient.isTerminalViewSelected()) {
+        boolean live = mClient.isTerminalViewSelected() && mClient.shouldSendComposingLive();
+        if (live) {
+            // Patch 2: an ordinary text field, so the keyboard offers its
+            // microphone, swipe and suggestions; LiveInput sends what it types.
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_NORMAL;
+        } else if (mClient.isTerminalViewSelected()) {
             if (mClient.shouldEnforceCharBasedInput()) {
                 // Some keyboards seems do not reset the internal state on TYPE_NULL.
                 // Affects mostly Samsung stock keyboards.
@@ -331,6 +338,9 @@ public final class TerminalView extends View {
         // Note that IME_ACTION_NONE cannot be used as that makes it impossible to input newlines using the on-screen
         // keyboard on Android TV (see https://github.com/termux/termux-app/issues/221).
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
+
+        if (live) return mLiveInput = new LiveInput();
+        mLiveInput = null;
 
         return new BaseInputConnection(this, true) {
 
@@ -371,62 +381,191 @@ public final class TerminalView extends View {
             }
 
             void sendTextToTerminal(CharSequence text) {
-                stopTextSelectionMode();
-                final int textLengthInChars = text.length();
-                for (int i = 0; i < textLengthInChars; i++) {
-                    char firstChar = text.charAt(i);
-                    int codePoint;
-                    if (Character.isHighSurrogate(firstChar)) {
-                        if (++i < textLengthInChars) {
-                            codePoint = Character.toCodePoint(firstChar, text.charAt(i));
-                        } else {
-                            // At end of string, with no low surrogate following the high:
-                            codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
-                        }
-                    } else {
-                        codePoint = firstChar;
-                    }
-
-                    // Check onKeyDown() for details.
-                    if (mClient.readShiftKey())
-                        codePoint = Character.toUpperCase(codePoint);
-
-                    boolean ctrlHeld = false;
-                    if (codePoint <= 31 && codePoint != 27) {
-                        if (codePoint == '\n') {
-                            // The AOSP keyboard and descendants seems to send \n as text when the enter key is pressed,
-                            // instead of a key event like most other keyboard apps. A terminal expects \r for the enter
-                            // key (although when icrnl is enabled this doesn't make a difference - run 'stty -icrnl' to
-                            // check the behaviour).
-                            codePoint = '\r';
-                        }
-
-                        // E.g. penti keyboard for ctrl input.
-                        ctrlHeld = true;
-                        switch (codePoint) {
-                            case 31:
-                                codePoint = '_';
-                                break;
-                            case 30:
-                                codePoint = '^';
-                                break;
-                            case 29:
-                                codePoint = ']';
-                                break;
-                            case 28:
-                                codePoint = '\\';
-                                break;
-                            default:
-                                codePoint += 96;
-                                break;
-                        }
-                    }
-
-                    inputCodePoint(codePoint, ctrlHeld, false);
-                }
+                TerminalView.this.sendTextToTerminal(text);
             }
 
         };
+    }
+
+    private void sendTextToTerminal(CharSequence text) {
+            stopTextSelectionMode();
+            final int textLengthInChars = text.length();
+            for (int i = 0; i < textLengthInChars; i++) {
+                char firstChar = text.charAt(i);
+                int codePoint;
+                if (Character.isHighSurrogate(firstChar)) {
+                    if (++i < textLengthInChars) {
+                        codePoint = Character.toCodePoint(firstChar, text.charAt(i));
+                    } else {
+                        // At end of string, with no low surrogate following the high:
+                        codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
+                    }
+                } else {
+                    codePoint = firstChar;
+                }
+
+                // Check onKeyDown() for details.
+                if (mClient.readShiftKey())
+                    codePoint = Character.toUpperCase(codePoint);
+
+                boolean ctrlHeld = false;
+                if (codePoint <= 31 && codePoint != 27) {
+                    if (codePoint == '\n') {
+                        // The AOSP keyboard and descendants seems to send \n as text when the enter key is pressed,
+                        // instead of a key event like most other keyboard apps. A terminal expects \r for the enter
+                        // key (although when icrnl is enabled this doesn't make a difference - run 'stty -icrnl' to
+                        // check the behaviour).
+                        codePoint = '\r';
+                    }
+
+                    // E.g. penti keyboard for ctrl input.
+                    ctrlHeld = true;
+                    switch (codePoint) {
+                        case 31:
+                            codePoint = '_';
+                            break;
+                        case 30:
+                            codePoint = '^';
+                            break;
+                        case 29:
+                            codePoint = ']';
+                            break;
+                        case 28:
+                            codePoint = '\\';
+                            break;
+                        default:
+                            codePoint += 96;
+                            break;
+                    }
+                }
+
+                inputCodePoint(codePoint, ctrlHeld, false);
+            }
+        }
+
+    /** Patch 2: the live input connection while one is open, for [resetKeyboardInput]. */
+    private LiveInput mLiveInput;
+
+    /**
+     * Patch 2: forget what the keyboard has typed, after something else moved
+     * the line on (an extra key, a click): its next change must not be diffed
+     * against text the terminal no longer has where the keyboard thinks.
+     */
+    public void resetKeyboardInput() {
+        if (mLiveInput != null) mLiveInput.forget();
+    }
+
+    /**
+     * Patch 2: the keyboard's text, sent as it changes, as Termius does. The
+     * editable holds what the keyboard typed on this line (its composing word
+     * included), and {@link #mSent} what the terminal was sent of it; after
+     * every change the difference goes out — backspaces for what changed,
+     * then the new text — so a letter shows as it is pressed, a swiped word
+     * at once, and dictation corrects itself in place. Upstream sent nothing
+     * until a word was committed, which is why it asked the keyboard for raw
+     * keys and lost voice and swipe.
+     */
+    private final class LiveInput extends BaseInputConnection {
+        private final StringBuilder mSent = new StringBuilder();
+
+        LiveInput() {
+            super(TerminalView.this, true);
+        }
+
+        @Override
+        public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            super.setComposingText(text, newCursorPosition);
+            sync();
+            return true;
+        }
+
+        @Override
+        public boolean commitText(CharSequence text, int newCursorPosition) {
+            super.commitText(text, newCursorPosition);
+            sync();
+            return true;
+        }
+
+        @Override
+        public boolean finishComposingText() {
+            super.finishComposingText();
+            sync();
+            return true;
+        }
+
+        @Override
+        public boolean deleteSurroundingText(int leftLength, int rightLength) {
+            // What lies before the keyboard's own text it never saw: the
+            // deletion reaches the terminal as backspaces all the same.
+            int before = Math.max(0, Selection.getSelectionStart(getEditable()));
+            super.deleteSurroundingText(leftLength, rightLength);
+            sync();
+            for (int i = before; i < leftLength; i++) backspace();
+            return true;
+        }
+
+        @Override
+        public boolean deleteSurroundingTextInCodePoints(int leftLength, int rightLength) {
+            Editable e = getEditable();
+            int cursor = Math.max(0, Selection.getSelectionStart(e));
+            int before = Character.codePointCount(e, 0, cursor);
+            super.deleteSurroundingTextInCodePoints(leftLength, rightLength);
+            sync();
+            for (int i = before; i < leftLength; i++) backspace();
+            return true;
+        }
+
+        @Override
+        public boolean sendKeyEvent(KeyEvent event) {
+            Editable e = getEditable();
+            boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DEL && e.length() > 0) {
+                // The keyboard deleting what it typed: keep the two in step.
+                if (down) {
+                    int end = e.length();
+                    int start = end >= 2 && Character.isLowSurrogate(e.charAt(end - 1)) ? end - 2 : end - 1;
+                    e.delete(start, end);
+                    sync();
+                }
+                return true;
+            }
+            boolean handled = super.sendKeyEvent(event);
+            // Enter, arrows and the like move the line on.
+            if (down && event.getKeyCode() != KeyEvent.KEYCODE_DEL && !KeyEvent.isModifierKey(event.getKeyCode())) forget();
+            return handled;
+        }
+
+        /** Sends the editable's change since the last call. */
+        private void sync() {
+            if (mEmulator == null) return;
+            String now = getEditable().toString();
+            String was = mSent.toString();
+            int same = 0;
+            int max = Math.min(now.length(), was.length());
+            while (same < max && now.charAt(same) == was.charAt(same)) same++;
+            if (same > 0 && Character.isHighSurrogate(now.charAt(same - 1))) same--;
+            int gone = was.codePointCount(same, was.length());
+            for (int i = 0; i < gone; i++) backspace();
+            sendTextToTerminal(now.substring(same));
+            mSent.setLength(0);
+            mSent.append(now);
+            if (now.indexOf('\n') >= 0) forget();
+        }
+
+        private void backspace() {
+            TerminalView.this.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
+            TerminalView.this.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL));
+        }
+
+        void forget() {
+            Editable e = getEditable();
+            if (e.length() == 0 && mSent.length() == 0) return;
+            removeComposingSpans(e);
+            e.clear();
+            mSent.setLength(0);
+            InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.restartInput(TerminalView.this);
+        }
     }
 
     @Override

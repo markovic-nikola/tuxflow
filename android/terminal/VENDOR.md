@@ -17,5 +17,23 @@
    `transportClosed()`, typed bytes out on a writer thread, and the first
    `updateSize()` is the transport's cue to open the channel with a pty of
    that size. The public surface `TerminalView` uses is unchanged, so
-   `terminal-view` itself needed no edits. Upstream's `getPid()`/`getCwd()`
+   this patch left `terminal-view` alone. Upstream's `getPid()`/`getCwd()`
    (a local process's) are gone.
+
+2. **The keyboard types live** (`TerminalView.LiveInput`, behind the client's
+   `shouldSendComposingLive()`, which the app turns on). Upstream asked the
+   keyboard for raw keys (`TYPE_NULL` or a visible-password type), because
+   its input connection sent text only once a word was committed — and
+   keyboards drop voice typing, swipe and suggestions for such fields. The
+   patch asks for an ordinary text field and, after every change the
+   keyboard makes, sends the difference between its text and what the
+   terminal was sent: backspaces for what changed, then the new text, as
+   Termius does. A letter shows as it is pressed, a swiped word at once,
+   dictation corrects itself in place, and autocorrect replaces a word with
+   backspaces. Enter (or any other key the keyboard sends) and
+   `resetKeyboardInput()` — the app calls it for the extra keys and a click
+   — clear that state and restart the keyboard, since the line moved on
+   without it. Known gap: a Ctrl/Alt latch turns the keyboard's next letter
+   into a control key the editable still holds as a letter, so a backspace
+   right after deletes one character too many.
+

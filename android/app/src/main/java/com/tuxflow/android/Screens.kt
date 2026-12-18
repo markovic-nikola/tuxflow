@@ -1,5 +1,11 @@
 package com.tuxflow.android
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.text.BasicTextField
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -26,6 +32,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -271,26 +280,49 @@ private fun AgentsScreen(model: AppModel) {
     }
     val list = model.list
     val server = model.server
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    BackHandler(enabled = searching) {
+        searching = false
+        query = ""
+    }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Agents", color = Tf.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(Tf.Remote))
-                    Spacer(Modifier.width(6.dp))
-                    Text(server?.label ?: "", color = Tf.Remote, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        when {
-                            model.problem != null && list != null -> " · offline · showing the last list"
-                            list == null -> ""
-                            else -> " · ${list.agents.count { it.running }} running · ${list.waiting().size} waiting"
-                        },
-                        color = Tf.Secondary,
-                        fontSize = 13.sp,
-                    )
-                }
+        Row(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Agents", color = Tf.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (!searching && list != null && list.agents.isNotEmpty()) {
+                SearchButton { searching = true }
+                Spacer(Modifier.width(8.dp))
             }
             Pill("Settings") { model.openSettings() }
+        }
+        // Under the title and the button alike: beside the button an IP
+        // address left the counts a column of their own to wrap in.
+        Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(Tf.Remote))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = Tf.Remote, fontWeight = FontWeight.SemiBold)) { append(server?.label ?: "") }
+                    withStyle(SpanStyle(color = Tf.Secondary)) {
+                        append(
+                            when {
+                                model.problem != null && list != null -> " · offline · showing the last list"
+                                list == null -> ""
+                                else -> " · ${list.agents.count { it.running }} running · ${list.waiting().size} waiting"
+                            },
+                        )
+                    }
+                },
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (searching) {
+            SearchField(query, { query = it }) {
+                searching = false
+                query = ""
+            }
         }
         model.problem?.let { OfflineBanner(it) { model.refresh() } }
         when {
@@ -300,66 +332,93 @@ private fun AgentsScreen(model: AppModel) {
                 "No agents on ${server?.label} yet",
                 "Agents show up here once TuxFlow on your desktop has a project on this server with an agent in it.",
             )
-            else -> AgentList(model, list)
+            else -> AgentList(model, list, query)
         }
     }
 }
 
+/** A magnifier in a ring the size of the Settings pill's height. */
 @Composable
-private fun AgentList(model: AppModel, list: AgentList) {
+private fun SearchButton(onClick: () -> Unit) {
+    Box(
+        Modifier.size(44.dp).clip(CircleShape).border(1.dp, Color(0x1FFFFFFF), CircleShape)
+            .clickable(role = Role.Button, onClickLabel = "Search projects", onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(18.dp)) {
+            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            val r = size.width * 0.32f
+            val c = Offset(size.width * 0.42f, size.height * 0.42f)
+            drawCircle(Tf.Text, radius = r, center = c, style = stroke)
+            val k = r * 0.7071f
+            drawLine(Tf.Text, Offset(c.x + k, c.y + k), Offset(size.width * 0.88f, size.height * 0.88f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        }
+    }
+}
+
+/** The search box under the header: focused when it opens, ✕ closes it and clears the search. */
+@Composable
+private fun SearchField(query: String, onChange: (String) -> Unit, onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Row(
+        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).fillMaxWidth().height(44.dp)
+            .clip(RoundedCornerShape(22.dp)).background(Tf.Card).border(1.dp, Tf.Hairline, RoundedCornerShape(22.dp)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f).padding(start = 18.dp), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) Text("Search projects and agents", color = Tf.Dim, fontSize = 14.sp)
+            BasicTextField(
+                query,
+                onChange,
+                singleLine = true,
+                textStyle = TextStyle(color = Tf.Text, fontSize = 14.sp),
+                cursorBrush = SolidColor(Tf.Remote),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        }
+        Box(
+            Modifier.size(44.dp).clickable(role = Role.Button, onClickLabel = "Close search", onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) { Text("✕", color = Tf.Secondary, fontSize = 15.sp) }
+    }
+}
+
+@Composable
+private fun AgentList(model: AppModel, list: AgentList, query: String) {
     val dim = model.problem != null
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(list.waiting(), key = { "w-" + it.file }) { a ->
-            // The whole card opens the terminal; the chip only says so, so it
-            // stays small instead of a full-width button in every waiting card.
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tf.AttentionGround)
-                    .border(1.dp, Tf.Attention.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-                    .clickable(role = Role.Button, onClickLabel = "Open terminal") { model.open(a) }
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("NEEDS YOU · rang ${ago(list.now - a.rang)} ago", color = Tf.Attention, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        buildAnnotatedString {
-                            withStyle(SpanStyle(color = Tf.Text, fontWeight = FontWeight.SemiBold)) { append(a.title) }
-                            withStyle(SpanStyle(color = Tf.Remote, fontSize = 13.sp)) { append("  ${a.project}") }
-                        },
-                        fontSize = 15.sp,
-                    )
-                    if (a.summary.isNotBlank()) Text(a.summary, color = Tf.Secondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "Open",
-                    color = Tf.OnRemote,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(15.dp)).background(Tf.Remote).padding(horizontal = 14.dp, vertical = 6.dp),
-                )
-            }
+        val projects = list.projects(query)
+        if (projects.isEmpty()) {
+            item { Text("No project or agent matches \"${query.trim()}\".", color = Tf.Secondary, fontSize = 14.sp, modifier = Modifier.padding(4.dp)) }
         }
-        items(list.projects(), key = { it.dir }) { p ->
+        items(projects, key = { it.dir }) { p ->
+            // A project with an agent waiting on the user sorts first and is
+            // pink as a whole; there is no separate card for it. The waiting
+            // agent's own line says which one, for a project with several.
+            val waiting = p.waiting(list.now)
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tf.Card)
-                    .border(1.dp, Tf.Hairline, RoundedCornerShape(14.dp))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (waiting) Tf.AttentionGround else Tf.Card)
+                    .border(1.dp, if (waiting) Tf.Attention.copy(alpha = 0.45f) else Tf.Hairline, RoundedCornerShape(14.dp))
                     .then(if (dim) Modifier.background(Color(0x55121217)) else Modifier),
             ) {
-                Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Tf.Remote.copy(alpha = 0.14f)),
+                        Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(Tf.Remote.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center,
-                    ) { Text(initials(p.name), color = Tf.Remote, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.width(10.dp))
+                    ) { Text(initials(p.name), color = Tf.Remote, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    Spacer(Modifier.width(9.dp))
                     Text(
                         p.name,
                         color = if (p.running > 0) Tf.Remote else Tf.Secondary,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     Text("${p.running}/${p.agents.size}", color = Tf.Dim, fontSize = 12.sp)
@@ -374,34 +433,44 @@ private fun AgentList(model: AppModel, list: AgentList) {
 @Composable
 private fun AgentRow(a: Agent, now: Long, onClick: () -> Unit) {
     val state = a.state(now)
-    Column(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+    // Two lines at most: the agent and its state, then what it is about.
+    val waiting = state == AgentState.Waiting
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = 23.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 18.dp, end = 14.dp, top = 5.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.fillMaxWidth().height(1.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
             StatusDot(state)
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(13.dp))
             Column(Modifier.weight(1f)) {
-                Text(a.title, color = Tf.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 val detail = when (state) {
-                    AgentState.Waiting -> "rang ${ago(now - a.rang)} ago"
+                    AgentState.Waiting -> "needs you · ${ago(now - a.rang)}"
                     AgentState.Working -> "working"
                     AgentState.Idle -> "idle ${ago(now - a.activity)}"
                     AgentState.Stopped -> "stopped"
                 }
                 Text(
-                    detail,
-                    color = when (state) {
-                        AgentState.Waiting -> Tf.Attention
-                        AgentState.Stopped -> Tf.Dim
-                        else -> Tf.Secondary
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = Tf.Text, fontWeight = FontWeight.SemiBold)) { append(a.title) }
+                        withStyle(
+                            SpanStyle(
+                                color = when (state) {
+                                    AgentState.Waiting -> Tf.Attention
+                                    AgentState.Stopped -> Tf.Dim
+                                    else -> Tf.Secondary
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = if (waiting) FontWeight.SemiBold else null,
+                            ),
+                        ) { append("  ·  $detail") }
                     },
-                    fontSize = 12.5.sp,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (a.summary.isNotBlank()) {
-                    Text(a.summary, color = Tf.Dim, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(a.summary, color = if (waiting) Tf.Secondary else Tf.Dim, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (state == AgentState.Stopped) {
@@ -413,9 +482,8 @@ private fun AgentRow(a: Agent, now: Long, onClick: () -> Unit) {
                     modifier = Modifier.clip(RoundedCornerShape(15.dp)).background(Tf.Chip).padding(horizontal = 14.dp, vertical = 6.dp),
                 )
             } else {
-                Text("›", color = Tf.Dim, fontSize = 20.sp)
+                Text("›", color = if (waiting) Tf.Attention else Tf.Dim, fontSize = 20.sp)
             }
-        }
     }
 }
 
@@ -494,6 +562,7 @@ private fun StartOption(glyph: String, label: String, hint: String, onClick: () 
 
 // ---- Terminal --------------------------------------------------------------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
     BackHandler { model.closeTerminal() }
@@ -564,26 +633,43 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
                 Pill("Back") { model.closeTerminal() }
             }
         }
-        KeyRows(model.look.keys, latches) { it.press(s.session, latches) }
+        val keyboard = WindowInsets.isImeVisible
+        KeyRows(model.look.keys, latches, keyboard = keyboard, onKeyboard = { model.terminalView?.let { toggleKeyboard(it, keyboard) } }) {
+            model.terminalView?.resetKeyboardInput()
+            it.press(s.session, latches)
+        }
     }
 }
 
 /**
  * The extra keys, fitted to the width: keys share it (words a little wider
  * than arrows), wrap onto a second row past [KEYS_PER_ROW], and stop growing
- * on a tablet. The terminal and Settings' preview draw the same rows.
+ * on a tablet. The terminal and Settings' preview draw the same rows. The
+ * first row starts with ⌨, which is not one of the user's keys: it is the
+ * only way to the keyboard, since a tap on the terminal is a click; lit
+ * while the keyboard is up ([keyboard]).
  */
 @Composable
-internal fun KeyRows(keys: List<ExtraKey>, latches: KeyLatches, onPress: (ExtraKey) -> Unit) {
-    if (keys.isEmpty()) return
-    val rows = if (keys.size <= KEYS_PER_ROW) listOf(keys) else keys.chunked((keys.size + 1) / 2)
+internal fun KeyRows(
+    keys: List<ExtraKey>,
+    latches: KeyLatches,
+    keyboard: Boolean = false,
+    onKeyboard: () -> Unit = {},
+    onPress: (ExtraKey) -> Unit,
+) {
+    val rows = when {
+        keys.isEmpty() -> listOf(emptyList())
+        keys.size <= KEYS_PER_ROW -> listOf(keys)
+        else -> keys.chunked((keys.size + 1) / 2)
+    }
     Box(Modifier.fillMaxWidth().background(Tf.Chrome), contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            for (row in rows) {
+            for ((i, row) in rows.withIndex()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (i == 0) KeyButton("⌨", Modifier.weight(1.3f), latched = keyboard, onClick = onKeyboard)
                     for (key in row) {
                         val latched = (key == ExtraKey.Ctrl && latches.ctrl) || (key == ExtraKey.Alt && latches.alt)
                         val share = if (key.label.any(Char::isLetter)) 1.3f else 1f

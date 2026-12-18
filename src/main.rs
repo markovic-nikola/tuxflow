@@ -689,6 +689,9 @@ struct App {
     /// Hosts whose clipboard-bridge prime is in flight — projects opening
     /// meanwhile wait for its answer instead of asking again.
     clip_priming: std::collections::HashSet<String>,
+    /// What the hosts' sidebar-order files were last written from
+    /// ([`Self::sync_launch_order`]); 0 = never.
+    launch_order: u64,
     /// The sync spinner's phase: a second [`Sweep`] chain at the same
     /// 20 fps cadence, alive only while `git_syncing` is non-empty. One
     /// chain serves however many syncs overlap.
@@ -1471,6 +1474,7 @@ impl App {
             git_syncing: std::collections::HashSet::new(),
             hold_relays: HashMap::new(),
             clip_priming: std::collections::HashSet::new(),
+            launch_order: 0,
             sync_spin: Sweep::default(),
             git_fetching: std::collections::HashMap::new(),
             git_ticks: 0,
@@ -11158,6 +11162,40 @@ impl App {
             remote::launch::ensure_picker(host);
             remote::launch::submit(host, &key, script);
             self.projects[pidx].launch_fingerprint = fingerprint;
+        }
+        self.sync_launch_order();
+    }
+
+    /// Tell each host the order the sidebar shows its projects in, so the
+    /// phone app lists them the same way (core `launch::order_script`).
+    /// `self.projects` IS that order, whichever rule sorted it; a project
+    /// starting or stopping moves it under recent-first. Hashed without
+    /// allocating on every event; every host is rewritten when it moves.
+    fn sync_launch_order(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for p in &self.projects {
+            if let remote::ProjectLocation::Ssh { host, dir } = &p.location {
+                (host, dir).hash(&mut h);
+            }
+        }
+        let fingerprint = h.finish() | 1;
+        if fingerprint == self.launch_order {
+            return;
+        }
+        self.launch_order = fingerprint;
+        let mut hosts: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+        for p in &self.projects {
+            if let Some(host) = p.location.host() {
+                hosts.entry(host).or_default().push(p.key());
+            }
+        }
+        for (host, keys) in hosts {
+            remote::launch::submit(
+                host,
+                remote::launch::ORDER_JOB,
+                remote::launch::order_script(&keys),
+            );
         }
     }
 

@@ -28,6 +28,9 @@
 //! `NN-<session>.pick` (the agent's own chooser). A reader globbing `*.sh`
 //! never sees them, so they needed no [`FORMAT`] bump.
 //!
+//! Beside the project directories, `order` ([`order_script`]) lists them
+//! in the sidebar's order for the phone app.
+//!
 //! Files are ordered as the sidebar orders them. The whole directory is
 //! rebuilt aside and swapped in, so a reader never sees half a list. The
 //! header lines are the format — the picker parses them; bump [`FORMAT`]
@@ -67,6 +70,13 @@ const PICKER_EOF: &str = "TUXFLOW_AGENTS_EOF";
 /// Queue key of the picker install: no project key is empty, and the
 /// worker runs keys in order, so the picker lands before the lists.
 const PICKER_JOB: &str = "";
+
+/// Queue key of a host's sidebar order: no project key starts with `~`,
+/// and after every `ssh://` key, so it lands after the lists it orders.
+pub const ORDER_JOB: &str = "~order";
+
+/// The host's sidebar order, under [`LAUNCH_ROOT`] beside the projects.
+pub const ORDER_FILE: &str = "order";
 
 /// Hosts the picker was installed on by this app run.
 static PICKER_INSTALLED: LazyLock<Mutex<BTreeSet<String>>> =
@@ -202,6 +212,25 @@ pub fn ensure_picker(host: &str) {
     if fresh {
         submit(host, PICKER_JOB, install_picker_script());
     }
+}
+
+/// The shell script that writes the host's [`ORDER_FILE`]: the [`FORMAT`]
+/// line, then each project's [`project_dir_name`] in the order the
+/// sidebar shows them (`project_keys`, this host's alone). The picker
+/// hands it to the phone as each agent's `rank`, so the app lists projects
+/// as the desktop does — recent-first or the user's own order — instead of
+/// alphabetically. A project missing from it (published by another
+/// machine) ranks last. Renamed into place, as the lists are swapped in.
+pub fn order_script(project_keys: &[String]) -> String {
+    let mut body = format!("# {FORMAT}");
+    for key in project_keys {
+        body.push('\n');
+        body.push_str(&project_dir_name(key));
+    }
+    format!(
+        "set -e\numask 077\nr=\"$HOME\"/{LAUNCH_ROOT}\nmkdir -p \"$r\"\nt=\"$r/{ORDER_FILE}.tmp.$$\"\n\
+         cat > \"$t\" <<'{EOF_MARK}'\n{body}\n{EOF_MARK}\nmv -f \"$t\" \"$r/{ORDER_FILE}\"\n"
+    )
 }
 
 /// The shell script that removes a project's list (the project was removed
@@ -499,5 +528,32 @@ mod tests {
         let root = home.path().join(LAUNCH_ROOT);
         assert!(!root.join(project_dir_name(a)).exists());
         assert!(root.join(project_dir_name(b)).join("project").exists());
+    }
+
+    #[test]
+    fn the_order_file_lists_project_dirs_in_sidebar_order_and_is_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let (a, b) = ("ssh://box/srv/a".to_string(), "ssh://box/srv/b".to_string());
+        run_local(home.path(), &order_script(&[a.clone(), b.clone()]));
+        run_local(home.path(), &order_script(&[b.clone(), a.clone()]));
+        let root = home.path().join(LAUNCH_ROOT);
+        let order = std::fs::read_to_string(root.join(ORDER_FILE)).unwrap();
+        assert_eq!(
+            order,
+            format!(
+                "# {FORMAT}\n{}\n{}\n",
+                project_dir_name(&b),
+                project_dir_name(&a)
+            )
+        );
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            1,
+            "no temp file left beside it"
+        );
+        assert!(
+            ORDER_JOB > "ssh://",
+            "the order lands after the lists it orders"
+        );
     }
 }

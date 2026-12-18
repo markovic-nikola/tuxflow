@@ -1,18 +1,29 @@
 package com.tuxflow.android
 
 import android.app.Application
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.termux.terminal.TerminalSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.schmizz.sshj.userauth.UserAuthException
+import java.io.File
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -150,6 +161,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             list = r.agents()
             problem = null
             lastGood = System.currentTimeMillis()
+            fetchIcons()
             true
         } catch (e: HostKeyProblem) {
             hostKey = e
@@ -160,6 +172,54 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             problem = describe(e)
             false
+        }
+    }
+
+    /**
+     * Project icons by their hash (`--json`'s "icon"): the desktop's own
+     * rendering of each avatar, kept in the cache folder so each is fetched
+     * once, and again only when the desktop publishes a different one.
+     */
+    private val icons = mutableStateMapOf<String, ImageBitmap>()
+    private val iconDir: File get() = File(getApplication<Application>().cacheDir, "icons")
+    private var iconsFetching: Job? = null
+
+    /** The project's icon, once it is here; null draws its initials. */
+    fun icon(project: Project): ImageBitmap? = project.icon?.let { icons[it] }
+
+    private fun fetchIcons() {
+        val l = list ?: return
+        val r = remote ?: return
+        if (!l.has("icon") || iconsFetching?.isActive == true) return
+        val wanted = l.projects().filter { it.icon != null && it.icon !in icons }
+        if (wanted.isEmpty()) return
+        iconsFetching = viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                iconDir.mkdirs()
+                // Icons the desktop has replaced since.
+                val current = l.projects().mapNotNull { it.icon }.toSet()
+                iconDir.listFiles()?.filter { it.nameWithoutExtension !in current }?.forEach { it.delete() }
+            }
+            for (p in wanted) {
+                val hash = p.icon ?: continue
+                val file = File(iconDir, "$hash.png")
+                val bytes = try {
+                    withContext(Dispatchers.IO) {
+                        if (file.isFile) file.readBytes() else r.icon(p).also { file.writeBytes(it) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Initials meanwhile; the next list asks again.
+                    continue
+                }
+                val bitmap = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                if (bitmap == null) {
+                    file.delete()
+                    continue
+                }
+                icons[hash] = bitmap.asImageBitmap()
+            }
         }
     }
 
@@ -258,6 +318,101 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         endedWith = null
         reconnecting = false
         screen = Screen.Terminal(agent, command, session)
+    }
+
+    /** Whether the server's tuxflow-agents takes images (`--upload`). */
+    val canUpload: Boolean get() = list?.has("upload") == true
+
+    /** Uploads under way; the 📎 key is lit while there are any. */
+    var uploading by mutableStateOf(0)
+        private set
+
+    /**
+     * Images [uris] (at most [Images.MAX_COUNT]) handed to [agent]: each
+     * shrunk and re-encoded, saved on the server and its path pasted into
+     * the agent's input, where Claude Code and Codex attach it. [after]
+     * runs once the images have been read, whatever happened.
+     */
+    fun sendImages(agent: Agent, uris: List<Uri>, after: () -> Unit = {}) {
+        val app = getApplication<Application>()
+        val images = viewModelScope.async(Dispatchers.Default) {
+            try {
+                uris.take(Images.MAX_COUNT).map { Images.prepare(app, it) }
+            } finally {
+                withContext(Dispatchers.Main) { after() }
+            }
+        }
+        upload(agent, images)
+    }
+
+    private fun upload(agent: Agent, images: Deferred<List<PreparedImage>>) {
+        val r = remote ?: return
+        viewModelScope.launch {
+            uploading++
+            try {
+                val ready = images.await()
+                val id = liveId(r, agent) ?: throw RemoteError("${agent.title} is not running any more.")
+                for (image in ready) r.upload(id, image)
+                // The agent's input moved on without the keyboard.
+                terminalView?.resetKeyboardInput()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val what = if (e is RemoteError) describe(e) else e.message ?: e.javaClass.simpleName
+                Toast.makeText(getApplication(), "The image did not reach ${agent.title}: $what", Toast.LENGTH_LONG).show()
+            } finally {
+                uploading--
+            }
+        }
+    }
+
+    /**
+     * The tmux session id of [agent] now: an agent started from this phone
+     * was listed stopped, without one, when its terminal opened.
+     */
+    private suspend fun liveId(r: Remote, agent: Agent): String? =
+        agent.id?.takeIf { agent.running }
+            ?: r.agents().agents.firstOrNull { it.session == agent.session && it.running }?.id
+
+    /**
+     * Images shared from another app, read at once (the right to read them
+     * may end with the sharing app) and waiting for the user to choose a
+     * running agent from the list; null when nothing is being shared.
+     */
+    var sharing by mutableStateOf<Sharing?>(null)
+        private set
+
+    class Sharing(val count: Int, val images: Deferred<List<PreparedImage>>)
+
+    fun share(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val app = getApplication<Application>()
+        if (server == null) {
+            Toast.makeText(app, "Connect TuxFlow to your server first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        sharing?.images?.cancel()
+        val picked = uris.take(Images.MAX_COUNT)
+        sharing = Sharing(picked.size, viewModelScope.async(Dispatchers.Default) { picked.map { Images.prepare(app, it) } })
+        if (uris.size > picked.size) {
+            Toast.makeText(app, "Only the first ${Images.MAX_COUNT} images go.", Toast.LENGTH_SHORT).show()
+        }
+        // Back to the list, where the user picks the agent.
+        settingsOpen = false
+        if (screen is Screen.Terminal) closeTerminal()
+    }
+
+    fun cancelShare() {
+        sharing?.images?.cancel()
+        sharing = null
+    }
+
+    /** The shared images to [agent], whose terminal opens to show them arrive. */
+    fun shareTo(agent: Agent) {
+        val s = sharing ?: return
+        sharing = null
+        open(agent)
+        upload(agent, s.images)
     }
 
     /** The open terminal lost its connection and is getting back to its agent. */

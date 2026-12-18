@@ -38,6 +38,18 @@ public interface TerminalViewClient {
      */
     default boolean shouldSendComposingLive() { return false; }
 
+    /**
+     * Patch 3: whether the keyboard may insert images (its clipboard strip,
+     * stickers) while it types live; they arrive at {@link #onKeyboardImage}.
+     */
+    default boolean acceptsKeyboardImages() { return false; }
+
+    /**
+     * Patch 3: an image the keyboard inserted. Call {@code release} once
+     * {@code uri} has been read: the right to read it ends there.
+     */
+    default void onKeyboardImage(android.net.Uri uri, Runnable release) { release.run(); }
+
     boolean shouldUseCtrlSpaceWorkaround();
 
     boolean isTerminalViewSelected();

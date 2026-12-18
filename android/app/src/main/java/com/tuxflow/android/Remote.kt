@@ -153,28 +153,41 @@ class Remote(@Volatile var server: Server, private val keepAliveSecs: Int = 15) 
 
     /** `--send`: a quick reply typed into a running agent; answers its bell. */
     suspend fun send(sessionId: String, reply: QuickReply) {
-        run("$PICKER --send '$sessionId' '${reply.mode}'", reply.payload)
+        run("$PICKER --send '$sessionId' '${reply.mode}'", reply.payload.toByteArray())
     }
+
+    /** `--upload`: an image saved on the server, its path pasted into the agent's input. Returns the path. */
+    suspend fun upload(sessionId: String, image: PreparedImage): String =
+        run("$PICKER --upload '$sessionId' '${image.ext}'", image.bytes, UPLOAD_WITHIN_MS).trim()
+
+    /** `--icon`: the project's icon.png, as the desktop rendered its avatar. */
+    suspend fun icon(project: Project): ByteArray = bytes("$PICKER --icon '${project.launchDir}'", null)
 
     /**
      * One short command: [input] (if any) on its stdin, then EOF; its stdout
      * when it exits 0. A picker from before these modes refuses them by name.
      */
-    private suspend fun run(command: String, input: String?): String = withContext(Dispatchers.IO) {
+    private suspend fun run(command: String, input: ByteArray?, within: Long = ANSWER_WITHIN_MS): String =
+        bytes(command, input, within).decodeToString()
+
+    /** [run]'s stdout as it came, for what is not text. */
+    private suspend fun bytes(command: String, input: ByteArray?, within: Long = ANSWER_WITHIN_MS): ByteArray = withContext(Dispatchers.IO) {
+        val mode = command.split(' ')[1]
         client().startSession().use { session ->
             val watchdog = launch {
-                delay(ANSWER_WITHIN_MS)
+                delay(within)
                 session.close()
             }
             try {
                 val cmd = session.exec(command)
-                cmd.outputStream.use { if (input != null) it.write(input.toByteArray()) }
-                val out = cmd.inputStream.readBytes().decodeToString()
+                cmd.outputStream.use { if (input != null) it.write(input) }
+                val out = cmd.inputStream.readBytes()
                 val err = cmd.errorStream.readBytes().decodeToString().trim().removePrefix("tuxflow-agents: ")
                 cmd.join(5, TimeUnit.SECONDS)
                 when (cmd.exitStatus) {
                     0 -> out
-                    126 -> throw if ("--send" !in err) pickerTooOld() else RemoteError(err)
+                    // A picker without the mode lists the ones it has.
+                    126 -> throw if (mode !in err) pickerTooOld() else RemoteError(err)
                     127 -> throw RemoteError("tuxflow-agents is not installed on ${server.label}.")
                     null -> throw RemoteError("${server.label} did not answer.")
                     else -> throw RemoteError(err.ifEmpty { "${server.label} refused it." }.replaceFirstChar { it.uppercase() })
@@ -210,6 +223,9 @@ class Remote(@Volatile var server: Server, private val keepAliveSecs: Int = 15) 
     companion object {
         /** How long the agent list may take before the picker counts as one that doesn't answer the app. */
         private const val ANSWER_WITHIN_MS = 15_000L
+
+        /** An image is a few MB at most, over a phone's uplink. */
+        private const val UPLOAD_WITHIN_MS = 90_000L
 
         const val PICKER = "~/.local/bin/tuxflow-agents"
 

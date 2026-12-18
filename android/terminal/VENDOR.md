@@ -37,3 +37,9 @@
    into a control key the editable still holds as a letter, so a backspace
    right after deletes one character too many.
 
+3. **Images from the keyboard** (`LiveInput.commitContent`, behind the
+   client's `acceptsKeyboardImages()`). With live input on, the editor
+   offers `image/*` in `contentMimeTypes`, so a keyboard's clipboard strip
+   and stickers can insert an image; it reaches the client's
+   `onKeyboardImage(uri, release)` with the read permission requested, and
+   the client calls `release` once it has read the image.

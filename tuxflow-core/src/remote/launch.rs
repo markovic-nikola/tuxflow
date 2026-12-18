@@ -31,6 +31,14 @@
 //! Beside the project directories, `order` ([`order_script`]) lists them
 //! in the sidebar's order for the phone app.
 //!
+//! A project with an avatar also gets `icon.png`: the avatar as the desktop
+//! draws it, rendered by the app to a [`ICON_PX`] square, and named in the
+//! `project` file as `# icon: <hash of the PNG>`. The phone app shows it on
+//! the project's card and fetches it again only when the hash moves. The
+//! desktop renders because it already decodes every format an avatar comes
+//! in (SVG, ICO, WebP, PNG…), so the phone draws one PNG and nothing more.
+//! An older picker ignores both.
+//!
 //! Files are ordered as the sidebar orders them. The whole directory is
 //! rebuilt aside and swapped in, so a reader never sees half a list. The
 //! header lines are the format — the picker parses them; bump [`FORMAT`]
@@ -82,6 +90,24 @@ pub const ORDER_FILE: &str = "order";
 static PICKER_INSTALLED: LazyLock<Mutex<BTreeSet<String>>> =
     LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
+/// The side of `icon.png`, in pixels: the phone's 22 dp avatar at the
+/// densest screens with room to spare.
+pub const ICON_PX: u32 = 96;
+
+/// The largest `icon.png` published. It travels inside the publish script,
+/// one ssh argument, which Linux caps at 128 KiB; a 96 px PNG is a few KB,
+/// so only a pathological one is left out.
+pub const ICON_MAX: usize = 32 * 1024;
+
+/// The project's icon file, beside its launch files.
+pub const ICON_FILE: &str = "icon.png";
+
+/// What the `project` file's `# icon:` line says about an `icon.png`: the
+/// phone's cache key, so a changed icon is fetched and an unchanged one never.
+pub fn icon_hash(png: &[u8]) -> String {
+    format!("{:016x}", fnv64_iter(png.iter().copied()))
+}
+
 /// How long one publish may take before it is abandoned (the next change
 /// republishes anyway).
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -132,7 +158,9 @@ pub fn publish_script(
     project_name: &str,
     project_dir: &str,
     entries: &[LaunchEntry],
+    icon: Option<&[u8]>,
 ) -> String {
+    let icon = icon.filter(|png| !png.is_empty() && png.len() <= ICON_MAX);
     let dir = format!("\"$HOME\"/{LAUNCH_ROOT}/{}", project_dir_name(project_key));
     // umask 077: a process's env can carry tokens, and on a shared host
     // the files must be readable by their owner alone.
@@ -144,15 +172,16 @@ pub fn publish_script(
             sh_quote(name)
         ));
     };
-    file(
-        "project",
-        &format!(
-            "# {FORMAT}\n# project: {}\n# dir: {}\n# key: {}",
-            one_line(project_name),
-            one_line(project_dir),
-            one_line(project_key)
-        ),
+    let mut project = format!(
+        "# {FORMAT}\n# project: {}\n# dir: {}\n# key: {}",
+        one_line(project_name),
+        one_line(project_dir),
+        one_line(project_key)
     );
+    if let Some(png) = icon {
+        project.push_str(&format!("\n# icon: {}", icon_hash(png)));
+    }
+    file("project", &project);
     for (i, entry) in entries.iter().enumerate() {
         let header = format!(
             "#!/bin/sh\n# {FORMAT}\n# process: {}\n# title: {}\n# category: {}\n# session: {}\n",
@@ -176,6 +205,14 @@ pub fn publish_script(
             // so they are safe as file names too.
             file(&format!("{i:02}-{}.{ext}", entry.session), &body);
         }
+    }
+    if let Some(png) = icon {
+        // Base64 cannot contain the terminator line (it has no `_`).
+        use base64::Engine as _;
+        let text = base64::engine::general_purpose::STANDARD.encode(png);
+        out.push_str(&format!(
+            "base64 -d > \"$t\"/{ICON_FILE} <<'{EOF_MARK}'\n{text}\n{EOF_MARK}\n"
+        ));
     }
     out.push_str("rm -rf \"$d\"\nmv \"$t\" \"$d\"\n");
     out
@@ -242,10 +279,14 @@ pub fn unpublish_script(project_key: &str) -> String {
     )
 }
 
+/// A script, or what builds it on the worker (a render that must not run
+/// on the UI thread).
+type Script = Box<dyn FnOnce() -> String + Send>;
+
 struct Job {
     host: String,
     project_key: String,
-    script: String,
+    script: Script,
 }
 
 static QUEUE: LazyLock<Mutex<Option<Sender<Job>>>> = LazyLock::new(|| Mutex::new(None));
@@ -255,10 +296,17 @@ static QUEUE: LazyLock<Mutex<Option<Sender<Job>>>> = LazyLock::new(|| Mutex::new
 /// burst of changes to the same project collapses to its latest script — a
 /// slower, older publish can never land after a newer one.
 pub fn submit(host: &str, project_key: &str, script: String) {
+    submit_with(host, project_key, move || script);
+}
+
+/// [`submit`] with the script built on the worker, when its turn comes —
+/// for a publish that renders the project's icon first. Coalesced the same
+/// way: a build superseded before its turn never runs.
+pub fn submit_with(host: &str, project_key: &str, build: impl FnOnce() -> String + Send + 'static) {
     let job = Job {
         host: host.to_string(),
         project_key: project_key.to_string(),
-        script,
+        script: Box::new(build),
     };
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     // A send fails only if the worker died; start a fresh one with the job.
@@ -278,13 +326,13 @@ pub fn submit(host: &str, project_key: &str, script: String) {
 fn worker(rx: Receiver<Job>) {
     while let Ok(first) = rx.recv() {
         // Drain what queued up meanwhile; the latest script per project wins.
-        let mut latest: BTreeMap<(String, String), String> = BTreeMap::new();
+        let mut latest: BTreeMap<(String, String), Script> = BTreeMap::new();
         latest.insert((first.host, first.project_key), first.script);
         while let Ok(job) = rx.try_recv() {
             latest.insert((job.host, job.project_key), job.script);
         }
-        for ((host, key), script) in latest {
-            if let Err(err) = run(&host, &script) {
+        for ((host, key), build) in latest {
+            if let Err(err) = run(&host, &build()) {
                 if key == PICKER_JOB {
                     eprintln!("tuxflow: {PICKER_NAME} not installed on {host}: {err}");
                     PICKER_INSTALLED
@@ -366,7 +414,7 @@ mod tests {
         ];
         run_local(
             home.path(),
-            &publish_script(key, "app", "/srv/app", &entries),
+            &publish_script(key, "app", "/srv/app", &entries, None),
         );
 
         let mut files: Vec<String> = std::fs::read_dir(&dir)
@@ -413,6 +461,33 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_lands_beside_the_list_named_by_its_hash() {
+        let home = tempfile::tempdir().unwrap();
+        let key = "ssh://box/srv/app";
+        let dir = home.path().join(LAUNCH_ROOT).join(project_dir_name(key));
+        // Every byte value, so nothing in between may mangle one.
+        let png: Vec<u8> = (0..=255u8).cycle().take(3000).collect();
+        run_local(
+            home.path(),
+            &publish_script(key, "app", "/srv/app", &[], Some(&png)),
+        );
+        assert_eq!(std::fs::read(dir.join(ICON_FILE)).unwrap(), png);
+        let project = std::fs::read_to_string(dir.join("project")).unwrap();
+        assert!(project.ends_with(&format!("\n# icon: {}\n", icon_hash(&png))));
+
+        // Too big for one ssh argument: published without, and the swap
+        // takes the old icon away with the old list.
+        let huge = vec![7u8; ICON_MAX + 1];
+        run_local(
+            home.path(),
+            &publish_script(key, "app", "/srv/app", &[], Some(&huge)),
+        );
+        assert!(!dir.join(ICON_FILE).exists());
+        let project = std::fs::read_to_string(dir.join("project")).unwrap();
+        assert!(!project.contains("# icon:"));
+    }
+
+    #[test]
     fn a_resumable_agent_gets_twins_a_sh_glob_never_sees() {
         let home = tempfile::tempdir().unwrap();
         let key = "ssh://box/srv/app";
@@ -429,7 +504,7 @@ mod tests {
         ];
         run_local(
             home.path(),
-            &publish_script(key, "app", "/srv/app", &entries),
+            &publish_script(key, "app", "/srv/app", &entries, None),
         );
         let dir = home.path().join(LAUNCH_ROOT).join(project_dir_name(key));
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
@@ -459,7 +534,7 @@ mod tests {
         ];
         run_local(
             home.path(),
-            &publish_script(key, "app", "/srv/app", &entries),
+            &publish_script(key, "app", "/srv/app", &entries, None),
         );
         let dir = home.path().join(LAUNCH_ROOT).join(project_dir_name(key));
         assert!(!home.path().join("pwned").exists());
@@ -522,8 +597,8 @@ mod tests {
     fn unpublish_removes_only_that_project() {
         let home = tempfile::tempdir().unwrap();
         let (a, b) = ("ssh://box/srv/a", "ssh://box/srv/b");
-        run_local(home.path(), &publish_script(a, "a", "/srv/a", &[]));
-        run_local(home.path(), &publish_script(b, "b", "/srv/b", &[]));
+        run_local(home.path(), &publish_script(a, "a", "/srv/a", &[], None));
+        run_local(home.path(), &publish_script(b, "b", "/srv/b", &[], None));
         run_local(home.path(), &unpublish_script(a));
         let root = home.path().join(LAUNCH_ROOT);
         assert!(!root.join(project_dir_name(a)).exists());

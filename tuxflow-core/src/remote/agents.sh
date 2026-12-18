@@ -200,11 +200,27 @@ known() { [[ $(sed -n '2p;1p' "$1" 2>/dev/null) == *"$FORMAT"* ]]; }
 # header calls made the start picker take 5 s with ~160 files).
 agent_files() {
     awk -v fmt="$FORMAT" '
-        FNR == 1 { ok = 0; s = ""; c = "" }
+        FNR == 1 { ok = 0; s = ""; c = ""; t = "" }
         FNR <= 2 && index($0, fmt) { ok = 1 }
         /^# session: / { s = substr($0, 12) }
         /^# category: / { c = substr($0, 13) }
-        !/^#/ { if (ok && c == "agent" && s != "") print FILENAME "|" s; nextfile }
+        /^# title: / { t = substr($0, 10) }
+        !/^#/ { if (ok && c == "agent" && s != "") print FILENAME "|" s "|" t; nextfile }
+    ' "$@" 2>/dev/null
+}
+
+# Every project file as "<its directory>|<name>|<dir>|<icon hash>", in one
+# awk pass, as agent_files does for the launch files. A file this version
+# does not understand is left out.
+project_files() {
+    awk -v fmt="$FORMAT" '
+        function out() { if (ok && f != "") print substr(f, 1, length(f) - 8) "|" p "|" d "|" i }
+        FNR == 1 { out(); f = FILENAME; ok = 0; p = ""; d = ""; i = "" }
+        FNR <= 2 && index($0, fmt) { ok = 1 }
+        /^# project: / { p = substr($0, 12) }
+        /^# dir: / { d = substr($0, 8) }
+        /^# icon: / { i = substr($0, 9) }
+        END { out() }
     ' "$@" 2>/dev/null
 }
 
@@ -411,7 +427,7 @@ pick_project() {
     while true; do
         load_live
         agents=() up=()
-        while IFS='|' read -r f session; do
+        while IFS='|' read -r f session _; do
             d=${f%/*}
             agents[$d]=$((${agents[$d]:-0} + 1))
             [[ -n ${live[$session]:-} ]] && up[$d]=$((${up[$d]:-0} + 1))
@@ -492,6 +508,19 @@ pick_project() {
 #                                  (a menu choice, Escape), `text` up to
 #                                  SEND_MAX bytes typed as one bracketed
 #                                  paste and then Enter. Answers the bell.
+#   --upload <session id> png|jpg  an image from the phone, read from stdin
+#                                  (at most UPLOAD_MAX bytes): saved under
+#                                  $TMPDIR (/tmp) as .tuxflow-img-*, the
+#                                  name the desktop's pastes use, and its
+#                                  path pasted into the agent's input (no
+#                                  Enter), which Claude Code and Codex
+#                                  take as an attachment. Prints the path.
+#   --icon <project>               the project's icon.png, as the bytes on
+#                                  stdout: the desktop's rendering of its
+#                                  avatar (launch.rs), named in --json as
+#                                  each agent's "icon" (its hash). <project>
+#                                  is the directory --json's "file" starts
+#                                  with
 #   --serve                        for a key's forced command: the modes
 #                                  above as $SSH_ORIGINAL_COMMAND, the
 #                                  interactive picker when there is none, and
@@ -505,28 +534,34 @@ pick_project() {
 # (and the other way round) instead of refusing it, and a phone feature
 # appears once the server's TuxFlow has the mode it needs.
 APP_PROTOCOL=3
-APP_CAN=(attach start watch peek send)
+APP_CAN=(attach start watch peek send upload icon)
 WATCH_TICK=${TUXFLOW_WATCH_TICK:-2}
 WATCH_BEAT=60
 PEEK_MAX=60
 SEND_MAX=4096
+UPLOAD_MAX=$((20 * 1024 * 1024))
 SEND_KEYS='^([0-9]|Escape|Enter|Up|Down|Left|Right|Tab|BTab|Space|y|n)$'
 
-json_str() {
+# $1 as a JSON string, into REPLY: no subshell, since --json quotes some
+# 300 values and each $(...) is a fork (about 3 s on a small server).
+json_q() {
     local s=$1
     s=${s//\\/\\\\}
     s=${s//\"/\\\"}
     s=${s//$'\n'/\\n}
     s=${s//$'\t'/\\t}
     s=${s//[$'\x01'-$'\x1f']/}
-    printf '"%s"' "$s"
+    REPLY="\"$s\""
 }
 
 emit_json() {
-    local now f d session title key id name path attached activity host summary rang sep=""
-    local -A sid=() sact=() satt=() ssum=() pname=() pdir=() rank=()
-    local line n=0
-    now=$(date +%s)
+    local now f d session title rang sep="" can line n=0 resume pick
+    local id name path attached activity host summary pn pd pi
+    local -A sid=() sact=() satt=() ssum=() pname=() pdir=() picon=() rank=()
+    # Not one fork per agent: the app waits for this on every start, and a
+    # fork costs milliseconds on a small server. tmux, two awk passes over
+    # the files and nothing else.
+    printf -v now '%(%s)T' -1
     # Where the desktop's sidebar shows each project (launch.rs
     # order_script), handed on as "rank" so the app lists them that way.
     if known "$LAUNCH/order"; then
@@ -536,6 +571,12 @@ emit_json() {
             n=$((n + 1))
         done <"$LAUNCH/order"
     fi
+    while IFS='|' read -r d pn pd pi; do
+        pname[$d]=$pn
+        pdir[$d]=$pd
+        # Named only while the file is there to fetch.
+        [[ -n $pi && -f $d/icon.png ]] && picon[$d]=$pi
+    done < <(project_files "$LAUNCH"/*/project)
     while IFS='|' read -r id name path attached activity host summary; do
         sid[$name]=$id
         sact[$name]=$activity
@@ -547,32 +588,33 @@ emit_json() {
         [[ $summary == "$host"* ]] && summary=""
         ssum[$name]=$summary
     done < <(tmux -L "$SOCK" list-sessions -F "$FMT" 2>/dev/null)
-    printf '{"protocol":%d,"can":[%s],"now":%d,"agents":[' "$APP_PROTOCOL" \
-        "$(printf '"%s",' "${APP_CAN[@]}" | sed 's/,$//')" "$now"
-    while IFS='|' read -r f session; do
+    printf -v can '"%s",' "${APP_CAN[@]}"
+    printf '{"protocol":%d,"can":[%s],"now":%d,"agents":[' "$APP_PROTOCOL" "${can%,}" "$now"
+    while IFS='|' read -r f session title; do
         d=${f%/*}
-        if [[ -z ${pname[$d]+x} ]]; then
-            pname[$d]=""
-            known "$d/project" && pname[$d]=$(header "$d/project" project) && pdir[$d]=$(header "$d/project" dir)
-        fi
-        [[ -n ${pname[$d]} ]] || continue
-        title=$(header "$f" title)
-        key=${f#"$LAUNCH"/}
+        [[ -n ${pname[$d]:-} ]] || continue
+        printf '%s{' "$sep"
+        json_q "${f#"$LAUNCH"/}"; printf '"file":%s' "$REPLY"
+        json_q "${pname[$d]}"; printf ',"project":%s' "$REPLY"
+        json_q "${pdir[$d]}"; printf ',"dir":%s' "$REPLY"
+        json_q "$title"; printf ',"title":%s' "$REPLY"
+        json_q "$session"; printf ',"session":%s' "$REPLY"
         rang=""
-        [[ -n ${sid[$session]:-} ]] && rang=$(rang_at "$session" "${sact[$session]}")
-        printf '%s{"file":%s,"project":%s,"dir":%s,"title":%s,"session":%s' "$sep" \
-            "$(json_str "$key")" "$(json_str "${pname[$d]}")" "$(json_str "${pdir[$d]:-}")" \
-            "$(json_str "$title")" "$(json_str "$session")"
         if [[ -n ${sid[$session]:-} ]]; then
-            printf ',"running":true,"id":%s,"activity":%d,"attached":%d,"summary":%s' \
-                "$(json_str "${sid[$session]}")" "${sact[$session]}" "${satt[$session]}" "$(json_str "${ssum[$session]}")"
+            # A fork only for a bell not yet answered, which is rare.
+            [[ -e $RANG/$session ]] && rang=$(rang_at "$session" "${sact[$session]}")
+            json_q "${sid[$session]}"
+            printf ',"running":true,"id":%s,"activity":%d,"attached":%d' "$REPLY" "${sact[$session]}" "${satt[$session]}"
+            json_q "${ssum[$session]}"; printf ',"summary":%s' "$REPLY"
         else
             printf ',"running":false'
         fi
         [[ -n ${rank[$d]+x} ]] && printf ',"rank":%d' "${rank[$d]}"
-        printf ',"rang":%d,"resume":%s,"pick":%s}' "${rang:-0}" \
-            "$([[ -f ${f%.sh}.resume ]] && echo true || echo false)" \
-            "$([[ -f ${f%.sh}.pick ]] && echo true || echo false)"
+        [[ -n ${picon[$d]:-} ]] && { json_q "${picon[$d]}"; printf ',"icon":%s' "$REPLY"; }
+        resume=false pick=false
+        [[ -f ${f%.sh}.resume ]] && resume=true
+        [[ -f ${f%.sh}.pick ]] && pick=true
+        printf ',"rang":%d,"resume":%s,"pick":%s}' "${rang:-0}" "$resume" "$pick"
         sep=,
     done < <(agent_files "$LAUNCH"/*/*.sh)
     printf ']}\n'
@@ -643,6 +685,36 @@ app_send() {
         *) app_fail "send how? keys or text, not $how" ;;
     esac
     rm -f "$RANG/$name"
+    exit 0
+}
+
+app_upload() {
+    local id=$1 ext=$2 name path size buffer=tuxflow-upload-$$
+    name=$(app_session "$id") || exit
+    [[ $ext =~ ^(png|jpg)$ ]] || app_fail "an image as png or jpg, not $ext"
+    path=${TMPDIR:-/tmp}/.tuxflow-img-$(date +%s%N)-$$.$ext
+    (umask 077 && head -c $((UPLOAD_MAX + 1)) >"$path") || app_fail "the server could not save the image"
+    size=$(wc -c <"$path")
+    if ((size == 0 || size > UPLOAD_MAX)); then
+        rm -f "$path"
+        ((size == 0)) && app_fail "no image arrived"
+        app_fail "an image of at most $((UPLOAD_MAX / 1048576)) MB"
+    fi
+    # Pasted, not typed: the agent sees one paste of a path, as from a drop.
+    printf '%s ' "$path" | tmux -L "$SOCK" load-buffer -b "$buffer" - &&
+        tmux -L "$SOCK" paste-buffer -p -d -b "$buffer" -t "$id" ||
+        { rm -f "$path"; app_fail "the image did not reach $name" 3; }
+    printf '%s\n' "$path"
+    exit 0
+}
+
+app_icon() {
+    local dir=$1
+    # A name --json handed out (launch.rs project_dir_name), never a path.
+    [[ $dir =~ ^[0-9a-f]{16}$ ]] || app_fail "not a project: $dir"
+    known "$LAUNCH/$dir/project" && [[ -f $LAUNCH/$dir/icon.png ]] ||
+        app_fail "that project has no icon" 3
+    cat "$LAUNCH/$dir/icon.png"
     exit 0
 }
 
@@ -726,8 +798,10 @@ app_serve() {
         --peek\|2) app_peek "${argv[1]}"; exit 0 ;;
         --peek\|3) app_peek "${argv[1]}" "${argv[2]}"; exit 0 ;;
         --send\|3) app_send "${argv[1]}" "${argv[2]}" ;;
+        --upload\|3) app_upload "${argv[1]}" "${argv[2]}" ;;
+        --icon\|2) app_icon "${argv[1]}" ;;
     esac
-    app_fail "this key may only run tuxflow-agents --json, --attach, --start, --watch, --peek or --send" 126
+    app_fail "this key may only run tuxflow-agents --json, --attach, --start, --watch, --peek, --send, --upload or --icon" 126
 }
 
 case ${1:-} in
@@ -737,6 +811,8 @@ case ${1:-} in
     --watch) app_watch "${2:-30}" ;;
     --peek) app_peek "${2:?session id}" "${3:-20}"; exit 0 ;;
     --send) app_send "${2:?session id}" "${3:?keys or text}" ;;
+    --upload) app_upload "${2:?session id}" "${3:?png or jpg}" ;;
+    --icon) app_icon "${2:?project}" ;;
     --serve) app_serve ;;
 esac
 

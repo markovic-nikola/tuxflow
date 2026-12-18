@@ -45,4 +45,15 @@ class AgentListTest {
         )
         assertEquals(listOf("beta", "alpha"), list.projects().map { it.name })
     }
+
+    @Test
+    fun a_projects_icon_is_named_by_hash_and_fetched_by_its_launch_directory() {
+        val text = """{"protocol":3,"can":["icon"],"now":0,"agents":[
+            {"file":"0123456789abcdef/00-tf-claude-1.sh","project":"app","dir":"/srv/app","title":"claude","session":"tf-claude-1","running":false,"icon":"feedc0de00000000"},
+            {"file":"fedcba9876543210/00-tf-claude-2.sh","project":"blog","dir":"/srv/blog","title":"claude","session":"tf-claude-2","running":false}]}"""
+        val projects = AgentList.parse(text).projects().associateBy { it.name }
+        assertEquals("feedc0de00000000", projects.getValue("app").icon)
+        assertEquals("0123456789abcdef", projects.getValue("app").launchDir)
+        assertEquals(null, projects.getValue("blog").icon)
+    }
 }

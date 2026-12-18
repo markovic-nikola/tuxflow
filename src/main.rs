@@ -9,6 +9,7 @@
 
 mod add_project;
 mod add_ssh;
+mod avatar_png;
 mod badged;
 mod dnd;
 mod edit_project;
@@ -11135,6 +11136,7 @@ impl App {
                 &project.name,
                 mcp_socket.as_deref(),
                 usage_line,
+                project.icon.as_deref(),
                 project.entries.iter().map(|e| &e.config),
             );
             if fingerprint == project.launch_fingerprint {
@@ -11153,14 +11155,16 @@ impl App {
                     )
                 })
                 .collect();
-            let script = remote::launch::publish_script(
-                &key,
-                &project.name,
-                &project.location.dir_str(),
-                &entries,
-            );
+            let name = project.name.clone();
+            let dir = project.location.dir_str();
+            let icon = project.icon.clone();
             remote::launch::ensure_picker(host);
-            remote::launch::submit(host, &key, script);
+            // Built on the publish worker: the avatar is decoded and
+            // rendered there, never on this thread.
+            remote::launch::submit_with(host, &key.clone(), move || {
+                let png = icon.and_then(|path| avatar_png::render(&path, remote::launch::ICON_PX));
+                remote::launch::publish_script(&key, &name, &dir, &entries, png.as_deref())
+            });
             self.projects[pidx].launch_fingerprint = fingerprint;
         }
         self.sync_launch_order();

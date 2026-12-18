@@ -10,7 +10,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,7 +79,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -324,6 +332,8 @@ private fun AgentsScreen(model: AppModel) {
                 query = ""
             }
         }
+        model.sharing?.let { ShareBanner(it.count, list?.has("upload") ?: true) { model.cancelShare() } }
+        BackHandler(enabled = model.sharing != null) { model.cancelShare() }
         model.problem?.let { OfflineBanner(it) { model.refresh() } }
         when {
             list == null && model.problem == null -> CenterNote("Connecting…")
@@ -388,6 +398,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit, onClose: () -
 @Composable
 private fun AgentList(model: AppModel, list: AgentList, query: String) {
     val dim = model.problem != null
+    val context = LocalContext.current
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -407,10 +418,7 @@ private fun AgentList(model: AppModel, list: AgentList, query: String) {
                     .then(if (dim) Modifier.background(Color(0x55121217)) else Modifier),
             ) {
                 Row(Modifier.padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(Tf.Remote.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) { Text(initials(p.name), color = Tf.Remote, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    ProjectAvatar(p, model.icon(p))
                     Spacer(Modifier.width(9.dp))
                     Text(
                         p.name,
@@ -423,7 +431,16 @@ private fun AgentList(model: AppModel, list: AgentList, query: String) {
                     )
                     Text("${p.running}/${p.agents.size}", color = Tf.Dim, fontSize = 12.sp)
                 }
-                for (a in p.agents) AgentRow(a, list.now) { model.open(a) }
+                for (a in p.agents) {
+                    AgentRow(a, list.now, choosing = model.sharing != null) {
+                        when {
+                            model.sharing == null -> model.open(a)
+                            !list.has("upload") -> {}
+                            a.running -> model.shareTo(a)
+                            else -> Toast.makeText(context, "Start ${a.title} first: only a running agent can take an image.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
             }
         }
         item { Spacer(Modifier.height(12.dp)) }
@@ -431,7 +448,7 @@ private fun AgentList(model: AppModel, list: AgentList, query: String) {
 }
 
 @Composable
-private fun AgentRow(a: Agent, now: Long, onClick: () -> Unit) {
+private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, onClick: () -> Unit) {
     val state = a.state(now)
     // Two lines at most: the agent and its state, then what it is about.
     val waiting = state == AgentState.Waiting
@@ -473,7 +490,18 @@ private fun AgentRow(a: Agent, now: Long, onClick: () -> Unit) {
                     Text(a.summary, color = if (waiting) Tf.Secondary else Tf.Dim, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (state == AgentState.Stopped) {
+            if (choosing) {
+                // Choosing where shared images go: a running agent takes them.
+                if (state != AgentState.Stopped) {
+                    Text(
+                        "Send",
+                        color = Tf.OnRemote,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(15.dp)).background(Tf.Remote).padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+            } else if (state == AgentState.Stopped) {
                 Text(
                     "Start",
                     color = Tf.Text,
@@ -562,6 +590,31 @@ private fun StartOption(glyph: String, label: String, hint: String, onClick: () 
 
 // ---- Terminal --------------------------------------------------------------
 
+/** Over the list while images shared from another app wait for an agent. */
+@Composable
+private fun ShareBanner(count: Int, serverTakes: Boolean, onCancel: () -> Unit) {
+    Row(
+        Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp).fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp)).background(Tf.Remote.copy(alpha = 0.12f))
+            .border(1.dp, Tf.Remote.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+            .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (serverTakes) {
+                (if (count == 1) "Send the image" else "Send $count images") + " to a running agent: tap it."
+            } else {
+                "This server's TuxFlow can't take images yet. Update TuxFlow on the desktop and open it once."
+            },
+            color = Tf.Text,
+            fontSize = 13.5.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Pill("Cancel", onClick = onCancel)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
@@ -571,9 +624,18 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
     val density = LocalDensity.current
     fun px(look: TerminalLook) = with(density) { look.size.sp.roundToPx() }
     val viewClient = remember(s.session) {
-        ViewCallbacks(context, { model.terminalView }, latches) { step ->
-            model.changeLook(model.look.copy(size = model.look.size + step))
-        }
+        ViewCallbacks(
+            context,
+            { model.terminalView },
+            latches,
+            stepSize = { step -> model.changeLook(model.look.copy(size = model.look.size + step)) },
+            takesImages = { model.canUpload },
+            onImage = { uri, release -> model.sendImages(s.agent, listOf(uri), release) },
+        )
+    }
+    // Android's photo picker: no storage permission, the user picks.
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Images.MAX_COUNT)) { uris ->
+        if (uris.isNotEmpty()) model.sendImages(s.agent, uris)
     }
     Column(Modifier.fillMaxSize().imePadding().background(model.theme.bg)) {
         // One slim line: the terminal gets the height. The back target spans
@@ -634,7 +696,18 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
             }
         }
         val keyboard = WindowInsets.isImeVisible
-        KeyRows(model.look.keys, latches, keyboard = keyboard, onKeyboard = { model.terminalView?.let { toggleKeyboard(it, keyboard) } }) {
+        KeyRows(
+            model.look.keys,
+            latches,
+            keyboard = keyboard,
+            onKeyboard = { model.terminalView?.let { toggleKeyboard(it, keyboard) } },
+            onAttach = if (model.canUpload) {
+                { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            } else {
+                null
+            },
+            attaching = model.uploading > 0,
+        ) {
             model.terminalView?.resetKeyboardInput()
             it.press(s.session, latches)
         }
@@ -647,7 +720,9 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
  * on a tablet. The terminal and Settings' preview draw the same rows. The
  * first row starts with ⌨, which is not one of the user's keys: it is the
  * only way to the keyboard, since a tap on the terminal is a click; lit
- * while the keyboard is up ([keyboard]).
+ * while the keyboard is up ([keyboard]). Then 📎, where the server takes
+ * images ([onAttach]), with a gold band sweeping it while one is on its way
+ * ([attaching]): a lit key reads as a latch, not as work under way.
  */
 @Composable
 internal fun KeyRows(
@@ -655,26 +730,44 @@ internal fun KeyRows(
     latches: KeyLatches,
     keyboard: Boolean = false,
     onKeyboard: () -> Unit = {},
+    onAttach: (() -> Unit)? = null,
+    attaching: Boolean = false,
     onPress: (ExtraKey) -> Unit,
 ) {
+    val slots = KeySlot.of(keys)
     val rows = when {
-        keys.isEmpty() -> listOf(emptyList())
-        keys.size <= KEYS_PER_ROW -> listOf(keys)
-        else -> keys.chunked((keys.size + 1) / 2)
+        slots.isEmpty() -> listOf(emptyList())
+        slots.size <= KEYS_PER_ROW -> listOf(slots)
+        else -> slots.chunked((slots.size + 1) / 2)
     }
     Box(Modifier.fillMaxWidth().background(Tf.Chrome), contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            val attach: @Composable RowScope.() -> Unit = {
+                if (onAttach != null) KeyButton("Attach an image", Modifier.weight(1.3f), icon = KeyIcons.Attach, busy = attaching, onClick = onAttach)
+            }
             for ((i, row) in rows.withIndex()) {
+                // The first row opens with ⌨ and the keys that type, as the
+                // keyboard does (`/`), then 📎, then the rest.
+                val typing = if (i == 0) row.takeWhile { it is KeySlot.One && it.key.types }.size else 0
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (i == 0) KeyButton("⌨", Modifier.weight(1.3f), latched = keyboard, onClick = onKeyboard)
-                    for (key in row) {
+                    if (i == 0) KeyButton("Keyboard", Modifier.weight(1.3f), icon = KeyIcons.Keyboard, latched = keyboard, onClick = onKeyboard)
+                    for ((j, slot) in row.withIndex()) {
+                        if (i == 0 && j == typing) attach()
+                        val key = when (slot) {
+                            KeySlot.Pad -> {
+                                CursorPad(Modifier.weight(1.4f), onPress)
+                                continue
+                            }
+                            is KeySlot.One -> slot.key
+                        }
                         val latched = (key == ExtraKey.Ctrl && latches.ctrl) || (key == ExtraKey.Alt && latches.alt)
-                        val share = if (key.label.any(Char::isLetter)) 1.3f else 1f
-                        KeyButton(key.label, Modifier.weight(share), latched = latched) { onPress(key) }
+                        val share = if (key.icon == null && key.label.any(Char::isLetter)) 1.3f else 1f
+                        KeyButton(key.label, Modifier.weight(share), icon = key.icon, latched = latched) { onPress(key) }
                     }
+                    if (i == 0 && typing == row.size) attach()
                 }
             }
         }
@@ -684,18 +777,51 @@ internal fun KeyRows(
 private const val KEYS_PER_ROW = 10
 
 @Composable
-internal fun KeyButton(label: String, modifier: Modifier = Modifier.width(44.dp), latched: Boolean = false, onClick: () -> Unit) {
+internal fun KeyButton(
+    label: String,
+    modifier: Modifier = Modifier.width(44.dp),
+    /** Drawn instead of [label], which then only names the key to TalkBack. */
+    icon: ImageVector? = null,
+    latched: Boolean = false,
+    busy: Boolean = false,
+    onClick: () -> Unit,
+) {
     Box(
         modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(8.dp))
             .background(if (latched) Tf.Remote else Tf.Chip)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (latched) Tf.OnRemote else Tf.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+        if (busy) Sweep(Modifier.matchParentSize())
+        val ink = if (latched) Tf.OnRemote else Tf.Text
+        if (icon != null) {
+            Icon(icon, contentDescription = label, tint = ink, modifier = Modifier.size(19.dp))
+        } else {
+            Text(label, color = ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+        }
     }
 }
 
 // ---- Small pieces ----------------------------------------------------------
+
+/** Work under way on a key: a gold band crossing it, again and again. */
+@Composable
+private fun Sweep(modifier: Modifier) {
+    val pass = rememberInfiniteTransition(label = "sweep")
+    val x by pass.animateFloat(-0.6f, 1.6f, infiniteRepeatable(tween(1000, easing = LinearEasing)), label = "x")
+    Canvas(modifier) {
+        drawRect(Tf.Remote.copy(alpha = 0.16f))
+        val band = size.width * 0.8f
+        val centre = x * size.width
+        drawRect(
+            Brush.horizontalGradient(
+                listOf(Color.Transparent, Tf.Remote.copy(alpha = 0.65f), Color.Transparent),
+                startX = centre - band / 2,
+                endX = centre + band / 2,
+            ),
+        )
+    }
+}
 
 @Composable
 internal fun Body(text: String) = Text(text, color = Tf.Secondary, fontSize = 13.5.sp, lineHeight = 20.sp)
@@ -779,6 +905,23 @@ internal fun Primary(text: String, modifier: Modifier = Modifier, enabled: Boole
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = Tf.OnRemote, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+}
+
+/**
+ * The project's icon as the desktop's sidebar draws it — bare, no wash
+ * behind it, corners rounded as the sidebar rounds a raster logo — or its
+ * initials on the remote accent until there is one.
+ */
+@Composable
+private fun ProjectAvatar(p: Project, icon: ImageBitmap?) {
+    if (icon != null) {
+        Image(icon, contentDescription = null, modifier = Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)))
+    } else {
+        Box(
+            Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(Tf.Remote.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) { Text(initials(p.name), color = Tf.Remote, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+    }
 }
 
 private fun initials(name: String) =

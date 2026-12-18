@@ -5072,11 +5072,14 @@ dependencies = [
  "env_logger",
  "iced",
  "iced_term",
+ "image",
  "log",
  "memmap2",
  "open",
  "png 0.18.1",
+ "resvg",
  "serde_json",
+ "tempfile",
  "tokio",
  "ttf-parser",
  "tuxflow-core",
@@ -5087,6 +5090,7 @@ dependencies = [
 name = "tuxflow-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "dirs",
  "glob",

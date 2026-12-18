@@ -654,22 +654,47 @@ pub fn launch_entry(
 
 /// A process's label before any OSC title: what it was named, or for
 /// auto-named ones the bare name (their `display_name` is a stale GTK-era
-/// title — see `ProcessEntry::label`).
+/// title — see `ProcessEntry::label`) without GTK's suffix.
 pub fn configured_label(config: &ProcessConfig) -> &str {
     match &config.display_name {
         Some(name) if !config.auto_named => name,
+        _ if config.auto_named => without_gtk_suffix(&config.name),
         _ => &config.name,
+    }
+}
+
+/// `claude-ca3b3d9a` → `claude`. GTK named each agent and terminal it made
+/// `<kind>-<first group of a v4 uuid>`, and the name stays: it is the key
+/// in projects.toml and part of the tmux session name, so renaming would
+/// lose every running session. Only the label drops it — a stopped row and
+/// the phone (the launch file's title) showed the hex as the agent's name.
+/// Names are unique within a project, so two such agents there would both
+/// read `claude` until their titles arrive; none of the user's do.
+fn without_gtk_suffix(name: &str) -> &str {
+    match name.rsplit_once('-') {
+        Some((stem, tail))
+            if !stem.is_empty()
+                && tail.len() == 8
+                && tail
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            stem
+        }
+        _ => name,
     }
 }
 
 /// What a project's launch list is built from, hashed without allocating —
 /// checked on every event like the MCP snapshots, republished only when it
 /// moves. Status is deliberately absent: the list says what CAN start, and
-/// the picker asks tmux what is running.
+/// the picker asks tmux what is running. The avatar is in by PATH (each run
+/// publishes once anyway, and `view`-rate code must not read files).
 pub fn launch_fingerprint<'a>(
     project_name: &str,
     mcp_socket: Option<&str>,
     usage_line: bool,
+    icon: Option<&std::path::Path>,
     configs: impl Iterator<Item = &'a ProcessConfig>,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -677,6 +702,7 @@ pub fn launch_fingerprint<'a>(
     project_name.hash(&mut h);
     mcp_socket.hash(&mut h);
     usage_line.hash(&mut h);
+    icon.hash(&mut h);
     for c in configs {
         c.name.hash(&mut h);
         configured_label(c).hash(&mut h);
@@ -1039,35 +1065,46 @@ mod tests {
     #[test]
     fn launch_fingerprint_ignores_status_but_not_identity() {
         let (_, config) = remote_agent();
-        let base = launch_fingerprint("app", None, false, [&config].into_iter());
+        let base = launch_fingerprint("app", None, false, None, [&config].into_iter());
         assert_eq!(
             base,
-            launch_fingerprint("app", None, false, [&config].into_iter())
+            launch_fingerprint("app", None, false, None, [&config].into_iter())
         );
         let mut renamed = config.clone();
         renamed.name = "claude-2".into();
         assert_ne!(
             base,
-            launch_fingerprint("app", None, false, [&renamed].into_iter())
+            launch_fingerprint("app", None, false, None, [&renamed].into_iter())
         );
         let mut env = config.clone();
         env.env.insert("X".into(), "1".into());
         assert_ne!(
             base,
-            launch_fingerprint("app", None, false, [&env].into_iter())
+            launch_fingerprint("app", None, false, None, [&env].into_iter())
         );
         assert_ne!(
             base,
-            launch_fingerprint("app", Some("/s"), false, [&config].into_iter())
+            launch_fingerprint("app", Some("/s"), false, None, [&config].into_iter())
         );
         assert_ne!(
             base,
-            launch_fingerprint("app 2", None, false, [&config].into_iter())
+            launch_fingerprint("app 2", None, false, None, [&config].into_iter())
         );
         // The usage status line changes what the files run.
         assert_ne!(
             base,
-            launch_fingerprint("app", None, true, [&config].into_iter())
+            launch_fingerprint("app", None, true, None, [&config].into_iter())
+        );
+        // A new avatar goes to the phone.
+        assert_ne!(
+            base,
+            launch_fingerprint(
+                "app",
+                None,
+                false,
+                Some(std::path::Path::new("/c/icon.svg")),
+                [&config].into_iter()
+            )
         );
     }
 
@@ -1260,6 +1297,22 @@ mod tests {
         entry.title = Some("✳ Fix crawler CPU load".into());
         assert_eq!(entry.label(), "✳ Fix crawler CPU load");
         assert_eq!(entry.display_title(), entry.label());
+
+        // GTK's agents carry a uuid group in their name; the label drops it.
+        let mut gtk = pc("claude-ca3b3d9a");
+        gtk.auto_named = true;
+        assert_eq!(configured_label(&gtk), "claude");
+        for kept in ["claude-2", "claude-CA3B3D9A", "claude-ca3b3d9", "-ca3b3d9a"] {
+            let mut c = pc(kept);
+            c.auto_named = true;
+            assert_eq!(configured_label(&c), kept);
+        }
+        let typed = pc("deploy-ca3b3d9a");
+        assert_eq!(
+            configured_label(&typed),
+            "deploy-ca3b3d9a",
+            "a name the user typed"
+        );
 
         let mut ssh = pc("ssh-2");
         ssh.display_name = Some("prod".into());

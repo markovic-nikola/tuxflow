@@ -13,6 +13,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Editable;
+import android.view.inputmethod.InputContentInfo;
+import android.os.Bundle;
 import android.view.inputmethod.InputMethodManager;
 import android.text.Selection;
 import android.text.InputType;
@@ -339,6 +341,10 @@ public final class TerminalView extends View {
         // keyboard on Android TV (see https://github.com/termux/termux-app/issues/221).
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
 
+        if (live && mClient.acceptsKeyboardImages()) {
+            // Patch 3: offered the keyboard's images; LiveInput.commitContent.
+            outAttrs.contentMimeTypes = new String[] {"image/*"};
+        }
         if (live) return mLiveInput = new LiveInput();
         mLiveInput = null;
 
@@ -533,6 +539,24 @@ public final class TerminalView extends View {
             // Enter, arrows and the like move the line on.
             if (down && event.getKeyCode() != KeyEvent.KEYCODE_DEL && !KeyEvent.isModifierKey(event.getKeyCode())) forget();
             return handled;
+        }
+
+        /** Patch 3: an image from the keyboard, handed to the client to send. */
+        @Override
+        public boolean commitContent(InputContentInfo info, int flags, Bundle opts) {
+            if (!mClient.acceptsKeyboardImages() || !info.getDescription().hasMimeType("image/*")) return false;
+            boolean grant = (flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0;
+            if (grant) {
+                try {
+                    info.requestPermission();
+                } catch (Exception e) {
+                    return false;
+                }
+            }
+            mClient.onKeyboardImage(info.getContentUri(), () -> {
+                if (grant) info.releasePermission();
+            });
+            return true;
         }
 
         /** Sends the editable's change since the last call. */

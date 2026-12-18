@@ -567,7 +567,7 @@ private fun KeyEntry(key: ExtraKey, actions: @Composable () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        KeyButton(key.label, Modifier.width(52.dp)) {}
+        KeyButton(key.label, Modifier.width(52.dp), icon = key.icon) {}
         Text(key.hint, color = Tf.Secondary, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
         actions()
     }

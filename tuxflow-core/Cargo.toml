@@ -36,5 +36,9 @@ syntect = { version = "5", default-features = false, features = [
     "regex-onig",
 ] }
 
+# A project's icon travels to the host inside the launch-list publish
+# script (remote/launch.rs). Already in the lockfile.
+base64 = "0.22"
+
 [dev-dependencies]
 tempfile = "3"

@@ -6,7 +6,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 use tuxflow_core::remote::launch::{
-    LAUNCH_ROOT, LaunchEntry, PICKER, order_script, project_dir_name, publish_script,
+    LAUNCH_ROOT, LaunchEntry, PICKER, icon_hash, order_script, project_dir_name, publish_script,
 };
 
 fn has_tmux() -> bool {
@@ -56,7 +56,7 @@ impl World {
         ];
         let status = Command::new("sh")
             .arg("-c")
-            .arg(publish_script(key, "app", "/srv/app", &entries))
+            .arg(publish_script(key, "app", "/srv/app", &entries, None))
             .env("HOME", home.path())
             .status()
             .unwrap();
@@ -128,11 +128,17 @@ impl World {
 
     /// The picker run with `input` on its stdin, as the app sends a reply.
     fn fed(&self, args: &[&str], input: &str) -> std::process::Output {
+        self.fed_bytes(args, input.as_bytes())
+    }
+
+    /// [`World::fed`] with bytes, as the app sends an image.
+    fn fed_bytes(&self, args: &[&str], input: &[u8]) -> std::process::Output {
         use std::io::Write;
         let mut child = Command::new("bash")
             .arg(&self.picker)
             .args(args)
             .env("HOME", self.home.path())
+            .env("TMPDIR", self.home.path())
             .env("TMUX_TMPDIR", self.home.path())
             .env_remove("TMUX")
             .env("TUXFLOW_TMUX_SOCKET", SOCKET)
@@ -142,12 +148,7 @@ impl World {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
         child.wait_with_output().unwrap()
     }
 
@@ -287,7 +288,7 @@ fn the_app_lists_running_and_stopped_agents_as_json() {
     assert_eq!(list["protocol"], 3);
     assert_eq!(
         list["can"],
-        serde_json::json!(["attach", "start", "watch", "peek", "send"]),
+        serde_json::json!(["attach", "start", "watch", "peek", "send", "upload", "icon"]),
         "every mode the app may use, so it can tell what this server has"
     );
     let agents = list["agents"].as_array().unwrap();
@@ -391,6 +392,9 @@ fn a_serve_key_runs_the_app_modes_and_nothing_else() {
         "tuxflow-agents --peek",
         "tuxflow-agents --send '$1'",
         "tuxflow-agents --send '$1' text extra",
+        "tuxflow-agents --upload '$1'",
+        "tuxflow-agents --icon",
+        "tuxflow-agents --icon a b",
         "internal-sftp",
     ] {
         let out = world.run(&["--serve"], &[("SSH_ORIGINAL_COMMAND", refused)]);
@@ -588,4 +592,156 @@ fn the_app_reads_an_agents_screen_and_answers_it() {
         String::from_utf8_lossy(&served.stdout),
         "run the tests\nthen commit\n"
     );
+}
+
+/// --upload saves an image from the phone on the host and pastes its path
+/// into the agent's input, without Enter, for the agent to attach.
+#[test]
+fn the_app_hands_an_agent_an_image() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    let session = "tf-claude-00000001";
+    assert!(
+        world
+            .tmux()
+            .args(["respawn-pane", "-k", "-t", session])
+            // Raw, so a line without Enter shows; -v, so an Enter shows as ^M.
+            .arg("stty raw -echo; exec cat -v")
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let id = world.agents()["agents"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let can = world.agents()["can"].clone();
+    assert!(
+        can.as_array().unwrap().iter().any(|m| m == "upload"),
+        "{can}"
+    );
+
+    let png = b"\x89PNG\r\n\x1a\n not really an image, but bytes all the same";
+    let out = world.fed_bytes(&["--upload", &id, "png"], png);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert!(
+        path.starts_with(&format!("{}/.tuxflow-img-", world.home.path().display()))
+            && path.ends_with(".png"),
+        "{path}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), png, "the bytes as sent");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "the user's own"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let screen = world.screen(session);
+    assert!(
+        screen.contains(&path) && !screen.contains("^M"),
+        "the path pasted, no Enter:\n{screen}"
+    );
+
+    for (args, input) in [
+        (vec!["--upload", &id, "sh"], &b"x"[..]),
+        (vec!["--upload", &id, "png"], &b""[..]),
+        (vec!["--upload", "tf-claude-00000001", "png"], &b"x"[..]),
+    ] {
+        let out = world.fed_bytes(&args, input);
+        assert_eq!(out.status.code(), Some(2), "{args:?} must be refused");
+    }
+    let huge = vec![0u8; 20 * 1024 * 1024 + 1];
+    assert_eq!(
+        world
+            .fed_bytes(&["--upload", &id, "jpg"], &huge)
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        world
+            .fed_bytes(&["--upload", "$999", "png"], b"x")
+            .status
+            .code(),
+        Some(3),
+        "a session that has gone"
+    );
+    let left: Vec<_> = std::fs::read_dir(world.home.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".tuxflow-img-"))
+        .collect();
+    assert_eq!(left.len(), 1, "a refused upload leaves no file");
+}
+
+/// A project's icon: --json names it by hash once the desktop published
+/// one, --icon hands over its bytes, and nothing but a project's own
+/// icon.png can be read that way.
+#[test]
+fn the_app_fetches_a_projects_icon() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    let first = &world.agents()["agents"][0];
+    assert!(first.get("icon").is_none(), "no icon published: {first}");
+    let project = first["file"]
+        .as_str()
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // The desktop republishes, this time with the avatar.
+    let png: Vec<u8> = (0..=255u8).cycle().take(2000).collect();
+    let key = "ssh://box/srv/app";
+    let entries = [entry("claude", "agent", "tf-claude-00000001")];
+    let ok = Command::new("sh")
+        .arg("-c")
+        .arg(publish_script(key, "app", "/srv/app", &entries, Some(&png)))
+        .env("HOME", world.home.path())
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let list = world.agents();
+    assert_eq!(list["agents"][0]["icon"], icon_hash(&png).as_str());
+
+    let out = world.run(&["--icon", &project], &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, png, "byte for byte");
+    // Through a restricted key, quoted as the app quotes.
+    let command = format!("~/.local/bin/tuxflow-agents --icon '{project}'");
+    let out = world.run(&["--serve"], &[("SSH_ORIGINAL_COMMAND", &command)]);
+    assert_eq!(out.stdout, png);
+
+    // A name --json handed out, or nothing.
+    std::fs::write(world.home.path().join("secret"), "x").unwrap();
+    for bad in [
+        "../../secret",
+        "..",
+        "0123456789abcdeg",
+        &format!("{project}/icon.png"),
+    ] {
+        let out = world.run(&["--icon", bad], &[]);
+        assert_eq!(out.status.code(), Some(2), "{bad} must be refused");
+        assert!(out.stdout.is_empty());
+    }
+    let out = world.run(&["--icon", &project_dir_name("ssh://box/srv/other")], &[]);
+    assert_eq!(out.status.code(), Some(3), "a project without one");
 }

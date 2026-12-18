@@ -150,7 +150,7 @@ fn switch<'a, M: 'a>(
 
 /// Vector art goes to the `svg` widget, raster to `image` — iced has one
 /// decoder each and no sniffing between them.
-fn is_svg(path: &Path) -> bool {
+pub fn is_svg(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
 }

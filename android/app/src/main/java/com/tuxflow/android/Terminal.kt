@@ -3,6 +3,7 @@ package com.tuxflow.android
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -248,7 +249,15 @@ class ViewCallbacks(
     private val latches: KeyLatches,
     /** Pinch: one size step per 10 % of spread, as Termux does. */
     private val stepSize: (Int) -> Unit,
+    /** Whether the keyboard's images are taken: the server has `--upload`. */
+    private val takesImages: () -> Boolean = { false },
+    /** An image the keyboard inserted; `release` once it has been read. */
+    private val onImage: (Uri, () -> Unit) -> Unit = { _, release -> release() },
 ) : TerminalViewClient {
+    override fun acceptsKeyboardImages() = takesImages()
+
+    override fun onKeyboardImage(uri: Uri, release: Runnable) = onImage(uri) { release.run() }
+
     override fun onScale(scale: Float): Float {
         if (scale in 0.9f..1.1f) return scale
         stepSize(if (scale > 1f) 1 else -1)
@@ -342,6 +351,9 @@ enum class ExtraKey(val label: String, val hint: String, private val keyCode: In
 
     val isModifier: Boolean get() = this == Ctrl || this == Alt
 
+    /** A key that types a character (`/`, `|`), as the keyboard would. */
+    val types: Boolean get() = text?.all { it >= ' ' } == true
+
     /** Sends the key, consuming the latches; a modifier only toggles its latch. */
     fun press(session: TerminalSession, latches: KeyLatches) {
         when (this) {
@@ -363,11 +375,17 @@ enum class ExtraKey(val label: String, val hint: String, private val keyCode: In
     }
 
     companion object {
-        /** What the row shows until the user picks: what a coding agent asks for most. */
-        val DEFAULT = listOf(Esc, Ctrl, Tab, Alt, Up, Down, Left, Right, Enter)
+        /**
+         * What the row shows until the user picks: what a coding agent asks
+         * for most, `/` first for its commands.
+         */
+        val DEFAULT = listOf(Slash, Esc, Ctrl, Tab, Alt, Up, Down, Left, Right, Enter)
 
-        /** The default until 2026-12-18, with ⇧Tab where Alt is now. */
-        private val OLD_DEFAULT = listOf(Esc, Ctrl, Tab, BackTab, Up, Down, Left, Right, Enter)
+        /** Earlier defaults: with ⇧Tab where Alt is now, then without `/` (both until 2026-12-18). */
+        private val OLD_DEFAULTS = listOf(
+            listOf(Esc, Ctrl, Tab, BackTab, Up, Down, Left, Right, Enter),
+            listOf(Esc, Ctrl, Tab, Alt, Up, Down, Left, Right, Enter),
+        )
 
         /**
          * A saved list: names another version knew and this one doesn't are
@@ -376,7 +394,7 @@ enum class ExtraKey(val label: String, val hint: String, private val keyCode: In
          */
         fun parse(saved: String): List<ExtraKey> =
             saved.split(',').mapNotNull { name -> entries.firstOrNull { it.name == name } }.distinct()
-                .let { if (it == OLD_DEFAULT) DEFAULT else it }
+                .let { if (it in OLD_DEFAULTS) DEFAULT else it }
     }
 }
 

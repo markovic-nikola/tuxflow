@@ -90,6 +90,8 @@ data class Agent(
     val rang: Long = 0,
     /** Its project's place in the desktop's sidebar; absent when unknown. */
     val rank: Int? = null,
+    /** Hash of its project's icon.png (`--icon`); absent while it has none. */
+    val icon: String? = null,
     val resume: Boolean = false,
     val pick: Boolean = false,
 ) {
@@ -111,6 +113,10 @@ enum class AgentState { Waiting, Working, Idle, Stopped }
 data class Project(val name: String, val dir: String, val agents: List<Agent>) {
     val running: Int get() = agents.count { it.running }
     val rank: Int? get() = agents.firstNotNullOfOrNull { it.rank }
+    val icon: String? get() = agents.firstNotNullOfOrNull { it.icon }
+
+    /** Its directory among the launch lists, as `--icon` takes it. */
+    val launchDir: String get() = agents.first().file.substringBefore('/')
     fun waiting(now: Long): Boolean = agents.any { it.state(now) == AgentState.Waiting }
 }
 

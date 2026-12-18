@@ -334,19 +334,28 @@ fn relaunch_path() -> Result<PathBuf, String> {
 pub const RELAUNCH_GRACE: Duration = Duration::from_secs(15);
 
 /// The shell the relauncher runs: wait for `pid` to go, TERM it once
-/// `grace` is up, KILL it if TERM is ignored, then exec `exe`. Sleeping in
-/// fifths of a second keeps the ordinary restart snappy; the counter is in
-/// those ticks.
+/// `grace` is up, KILL it if TERM is ignored, and exec `exe` when it has gone
+/// or, 5 s after the KILL, regardless. Sleeping in fifths of a second keeps
+/// the ordinary restart snappy; the counter is in those ticks.
+///
+/// "Gone" includes a zombie. A process that has exited stays one until its
+/// parent reaps it, and Cinnamon, which starts the app from its menu, did
+/// not: `kill -0` kept succeeding on the corpse, TERM and KILL do nothing to
+/// one, and 0.2.53's relauncher spun forever while the window was long
+/// closed (2026-12-18). So the state letter is read from /proc/<pid>/stat;
+/// the greedy `.*)` steps over a command name holding parentheses.
 fn relaunch_script(pid: u32, exe: &Path, grace: Duration) -> String {
     let ticks = (grace.as_millis() / 200).max(1);
     let exe = crate::remote::sh_quote(&exe.to_string_lossy());
     format!(
-        "n=0; while kill -0 {pid} 2>/dev/null; do \
+        r#"n=0; while s=$(sed -n 's/^.*) \(.\).*/\1/p' /proc/{pid}/stat 2>/dev/null) && [ -n "$s" ] && [ "$s" != Z ]; do \
          n=$((n+1)); \
          if [ $n -eq {ticks} ]; then kill -TERM {pid} 2>/dev/null; fi; \
-         if [ $n -ge {kill_at} ]; then kill -KILL {pid} 2>/dev/null; fi; \
-         sleep 0.2; done; exec {exe}",
+         if [ $n -eq {kill_at} ]; then kill -KILL {pid} 2>/dev/null; fi; \
+         if [ $n -ge {give_up} ]; then break; fi; \
+         sleep 0.2; done; exec {exe}"#,
         kill_at = ticks + 25,
+        give_up = ticks + 50,
     )
 }
 
@@ -415,9 +424,8 @@ mod tests {
     }
 
     /// Run the relauncher against `child`, reaping the child on a thread the
-    /// way a session manager would. That reaping is not optional: `kill -0`
-    /// succeeds on a zombie, so a signalled child nobody has waited for
-    /// keeps the loop alive and the test with it.
+    /// way a session manager would (a zombie counts as gone too; see
+    /// `relauncher_starts_after_an_exit_nobody_reaped`).
     fn run_relauncher(
         mut child: std::process::Child,
         grace: Duration,
@@ -454,6 +462,52 @@ mod tests {
             !stuck.success(),
             "the stuck process should have been signalled"
         );
+    }
+
+    /// The old window exited, but its parent never reaped it (Cinnamon, from
+    /// its menu): the zombie must not hold the new version back.
+    #[test]
+    fn relauncher_starts_after_an_exit_nobody_reaped() {
+        use std::io::BufRead;
+        // `sleep 0` exits at once; its parent then becomes `sleep 5`, which
+        // never waits for children, so it stays a zombie.
+        let mut parent = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 0 & echo $!; exec sleep 5")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn parent");
+        let mut line = String::new();
+        std::io::BufReader::new(parent.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let zombie: u32 = line.trim().parse().unwrap();
+        let state = || std::fs::read_to_string(format!("/proc/{zombie}/stat")).unwrap_or_default();
+        for _ in 0..50 {
+            if state().contains(") Z ") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(state().contains(") Z "), "a zombie to wait on: {}", state());
+        let started = std::time::Instant::now();
+        let relauncher = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(relaunch_script(
+                zombie,
+                Path::new("/bin/true"),
+                Duration::from_secs(15),
+            ))
+            .status()
+            .expect("run relauncher");
+        assert!(relauncher.success(), "relauncher: {relauncher}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "waited {:?} on a process that had already exited",
+            started.elapsed()
+        );
+        let _ = parent.kill();
+        let _ = parent.wait();
     }
 
     #[test]

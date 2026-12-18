@@ -164,6 +164,7 @@ class AlertService : Service() {
     }
 
     private fun onList(list: AgentList, delaySecs: Int, server: Server, r: Remote) {
+        lastList = list
         val due = list.agents.filter { it.running && it.rang > 0 && list.now - it.rang >= delaySecs }
         val nm = NotificationManagerCompat.from(this)
         for (a in due) {
@@ -173,7 +174,7 @@ class AlertService : Service() {
             if (!canNotify(this)) continue
             nm.notify(a.session, ALERT_ID, alert(a))
             // Then what it is asking, so a reply from the alert is not a blind one.
-            val id = a.id ?: continue
+            val id = a.id?.takeIf { list.has("peek") } ?: continue
             scope.launch(Dispatchers.IO) {
                 val lines = try {
                     r.peek(id, PEEK_LINES)
@@ -192,7 +193,6 @@ class AlertService : Service() {
             peeks.remove(session)
             nm.cancel(session, ALERT_ID)
         }
-        lastList = list
         val running = list.agents.count { it.running }
         status.value = AlertStatus.Listening(running)
         show(watching("Watching $running agent${if (running == 1) "" else "s"} on ${server.label}"))
@@ -208,20 +208,25 @@ class AlertService : Service() {
         val lines = peeks[a.session]
         val text = problem ?: a.summary.ifEmpty { "Needs you" }
         val choices = (listOf("continue") + SavedReplies.load(this)).distinct().toTypedArray<CharSequence>()
+        val replies = lastList?.has("send") == true
         return NotificationCompat.Builder(this, ALERTS)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(Tf.Remote.toArgb())
             .setContentTitle("${a.title} · ${a.project}")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(if (lines != null) listOfNotNull(problem, lines).joinToString("\n") else text))
-            .addAction(replyAction(a, QuickReply.BUILT_IN[0]))
-            .addAction(replyAction(a, QuickReply.BUILT_IN[1]))
-            .addAction(
-                NotificationCompat.Action.Builder(R.drawable.ic_notification, "Reply", replyIntent(a, null, mutable = true))
-                    .addRemoteInput(RemoteInput.Builder(KEY_TEXT).setLabel("Reply to ${a.title}").setChoices(choices).build())
-                    .setAllowGeneratedReplies(false)
-                    .build(),
-            )
+            .apply {
+                if (replies) {
+                    addAction(replyAction(a, QuickReply.BUILT_IN[0]))
+                    addAction(replyAction(a, QuickReply.BUILT_IN[1]))
+                    addAction(
+                        NotificationCompat.Action.Builder(R.drawable.ic_notification, "Reply", replyIntent(a, null, mutable = true))
+                            .addRemoteInput(RemoteInput.Builder(KEY_TEXT).setLabel("Reply to ${a.title}").setChoices(choices).build())
+                            .setAllowGeneratedReplies(false)
+                            .build(),
+                    )
+                }
+            }
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOnlyAlertOnce(true)

@@ -5,26 +5,35 @@ import kotlinx.serialization.json.Json
 
 /**
  * What `tuxflow-agents --json` prints (core `remote/agents.sh`, "The app's
- * half"). [PROTOCOL] must match its APP_PROTOCOL; a server with an older or
- * newer picker is told so rather than misread.
+ * half"). [protocol] is the version of this shape, which has not changed
+ * since 1, so any server up to [PROTOCOL] is read; only a newer shape is
+ * refused, as one this app would misread. What the server can DO is [can],
+ * the modes it has: a feature is offered only where [has] says so.
  */
 @Serializable
-data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>) {
+data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, val can: List<String>? = null) {
     companion object {
         const val PROTOCOL = 3
         private val json = Json { ignoreUnknownKeys = true }
 
         fun parse(text: String): AgentList {
             val list = json.decodeFromString(serializer(), text)
-            if (list.protocol != PROTOCOL) {
-                throw RemoteError(
-                    "The server's tuxflow-agents speaks protocol ${list.protocol}, this app ${PROTOCOL}. " +
-                        "Update ${if (list.protocol < PROTOCOL) "TuxFlow on the desktop" else "this app"}.",
-                )
+            if (list.protocol > PROTOCOL) {
+                throw RemoteError("The server's TuxFlow is newer than this app understands. Update this app.")
             }
             return list
         }
+
+        /** What servers from before "can" had, by their protocol. */
+        private fun before(protocol: Int): List<String> = when {
+            protocol >= 3 -> listOf("attach", "start", "watch", "peek", "send")
+            protocol == 2 -> listOf("attach", "start", "watch")
+            else -> listOf("attach", "start")
+        }
     }
+
+    /** Whether the server's tuxflow-agents has `--[mode]`. */
+    fun has(mode: String): Boolean = mode in (can ?: before(protocol))
 
     /** Projects with their agents, running projects first, then by name. */
     fun projects(): List<Project> = agents.groupBy { it.project to it.dir }

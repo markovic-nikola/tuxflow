@@ -497,9 +497,15 @@ pick_project() {
 #                                  interactive picker when there is none, and
 #                                  nothing else at all
 #
-# APP_PROTOCOL is what the app checks before trusting --json; bump it when
-# its shape changes, and the app's AgentList with it.
+# --json carries APP_PROTOCOL, the version of its SHAPE: bump it only for a
+# change an app that knows the old shape would misread, and the app's
+# AgentList.PROTOCOL with it. A new mode is not such a change: it joins
+# APP_CAN, which --json lists as "can", and the app offers a feature only
+# where the server can do it. So a newer app works against an older server
+# (and the other way round) instead of refusing it, and a phone feature
+# appears once the server's TuxFlow has the mode it needs.
 APP_PROTOCOL=3
+APP_CAN=(attach start watch peek send)
 WATCH_TICK=${TUXFLOW_WATCH_TICK:-2}
 WATCH_BEAT=60
 PEEK_MAX=60
@@ -531,7 +537,8 @@ emit_json() {
         [[ $summary == "$host"* ]] && summary=""
         ssum[$name]=$summary
     done < <(tmux -L "$SOCK" list-sessions -F "$FMT" 2>/dev/null)
-    printf '{"protocol":%d,"now":%d,"agents":[' "$APP_PROTOCOL" "$now"
+    printf '{"protocol":%d,"can":[%s],"now":%d,"agents":[' "$APP_PROTOCOL" \
+        "$(printf '"%s",' "${APP_CAN[@]}" | sed 's/,$//')" "$now"
     while IFS='|' read -r f session; do
         d=${f%/*}
         if [[ -z ${pname[$d]+x} ]]; then

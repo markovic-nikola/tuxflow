@@ -89,6 +89,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         replyProblem = null
         sending = false
         peekJob?.cancel()
+        if (list?.has("peek") != true) {
+            peek = ""
+            return
+        }
         peekJob = viewModelScope.launch {
             try {
                 peek = r.peek(id)

@@ -328,9 +328,13 @@ private fun AgentList(model: AppModel, list: AgentList) {
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (a.summary.isNotBlank()) Text(a.summary, color = Tf.Secondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Primary("Reply", Modifier.weight(1f)) { model.openReply(a) }
-                    Pill("Open terminal") { model.open(a) }
+                if (list.has("send")) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Primary("Reply", Modifier.weight(1f)) { model.openReply(a) }
+                        Pill("Open terminal") { model.open(a) }
+                    }
+                } else {
+                    Primary("Open terminal", Modifier.fillMaxWidth()) { model.open(a) }
                 }
             }
         }
@@ -356,7 +360,9 @@ private fun AgentList(model: AppModel, list: AgentList) {
                     Text("${p.running}/${p.agents.size}", color = Tf.Dim, fontSize = 12.sp)
                 }
                 for (a in p.agents) {
-                    AgentRow(a, list.now) { if (a.state(list.now) == AgentState.Waiting) model.openReply(a) else model.open(a) }
+                    AgentRow(a, list.now) {
+                        if (a.state(list.now) == AgentState.Waiting && list.has("send")) model.openReply(a) else model.open(a)
+                    }
                 }
             }
         }

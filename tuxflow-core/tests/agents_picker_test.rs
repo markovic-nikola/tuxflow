@@ -285,6 +285,11 @@ fn the_app_lists_running_and_stopped_agents_as_json() {
     let world = World::new();
     let list = world.agents();
     assert_eq!(list["protocol"], 3);
+    assert_eq!(
+        list["can"],
+        serde_json::json!(["attach", "start", "watch", "peek", "send"]),
+        "every mode the app may use, so it can tell what this server has"
+    );
     let agents = list["agents"].as_array().unwrap();
     let titles: Vec<&str> = agents
         .iter()

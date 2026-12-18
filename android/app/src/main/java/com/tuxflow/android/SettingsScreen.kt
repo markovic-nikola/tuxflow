@@ -1,6 +1,14 @@
 package com.tuxflow.android
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,10 +32,17 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,7 +63,7 @@ import androidx.compose.ui.unit.sp
 private val NO_LIGATURES = TextStyle(fontFeatureSettings = "liga 0, calt 0")
 
 /** Settings' sub-pages, in the index's order. */
-enum class SettingsPage(val title: String) { Font("Font"), Colours("Colours"), Keys("Extra keys"), Server("Server") }
+enum class SettingsPage(val title: String) { Font("Font"), Colours("Colours"), Keys("Extra keys"), Alerts("Alerts"), Server("Server") }
 
 /**
  * Settings: an index of the four groups (each showing its current value),
@@ -93,6 +108,7 @@ fun SettingsScreen(model: AppModel) {
                     SettingsPage.Font -> FontPage(model)
                     SettingsPage.Colours -> ColoursPage(model)
                     SettingsPage.Keys -> KeysPage(model)
+                    SettingsPage.Alerts -> AlertsPage(model)
                     SettingsPage.Server -> ServerPage(model)
                 }
             }
@@ -113,6 +129,7 @@ private fun IndexPage(model: AppModel) {
             SettingsPage.Font to "${look.font.label}, ${look.size}",
             SettingsPage.Colours to model.theme.name(),
             SettingsPage.Keys to "${look.keys.size} keys",
+            SettingsPage.Alerts to if (model.alerts.enabled) "On · ${delayLabel(model.alerts.delaySecs)}" else "Off",
             SettingsPage.Server to (s?.let { "${it.user}@${it.host}" } ?: "Not set"),
         )
         items(SettingsPage.entries, key = { it.name }) { p ->
@@ -259,6 +276,128 @@ private fun ServerPage(model: AppModel) {
             }
         }
     }
+}
+
+@Composable
+private fun AlertsPage(model: AppModel) {
+    val context = LocalContext.current
+    val alerts = model.alerts
+    val status by AlertService.statusFlow.collectAsState()
+    var denied by remember { mutableStateOf(false) }
+    // Re-read when the user comes back from a system screen (permission, battery).
+    var resumed by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        resumed++
+        onPauseOrDispose {}
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        denied = !granted
+        if (granted) model.changeAlerts(alerts.copy(enabled = true))
+    }
+    val pkg = context.packageName
+    val unrestricted = remember(resumed) {
+        context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(pkg)
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Spacer(Modifier.height(8.dp)) }
+        item {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tf.Card)
+                    .clickable(role = Role.Switch) {
+                        when {
+                            alerts.enabled -> model.changeAlerts(alerts.copy(enabled = false))
+                            !AlertService.canNotify(context) && Build.VERSION.SDK_INT >= 33 ->
+                                ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            else -> model.changeAlerts(alerts.copy(enabled = true))
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Alert me when an agent needs me", color = Tf.Text, fontSize = 15.sp)
+                    Text(
+                        when (val s = status) {
+                            AlertStatus.Off -> "Off"
+                            AlertStatus.Connecting -> "Connecting…"
+                            is AlertStatus.Listening -> "Listening · ${s.agents} agent${if (s.agents == 1) "" else "s"} running"
+                            is AlertStatus.Retrying -> "Reconnecting · ${s.why}"
+                        },
+                        color = if (status is AlertStatus.Retrying) Tf.Attention else Tf.Secondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = alerts.enabled, onCheckedChange = null)
+            }
+        }
+        if (denied) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Body("Notifications are off for TuxFlow, so there is nothing to alert with.")
+                    Pill("Notification settings") {
+                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
+                    }
+                }
+            }
+        }
+        item {
+            Text(
+                "Your phone keeps one connection to your server, with the same key, and buzzes when an agent has rung and nobody " +
+                    "answered it, at your desk or here. No other service is involved.",
+                color = Tf.Secondary,
+                fontSize = 13.sp,
+            )
+        }
+        item { Caption("BUZZ AFTER") }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (d in AlertSettings.DELAYS) {
+                    val on = d == alerts.delaySecs
+                    Box(
+                        Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
+                            .background(if (on) Tf.Remote.copy(alpha = 0.12f) else Tf.Card)
+                            .border(1.dp, if (on) Tf.Remote.copy(alpha = 0.7f) else Color.Transparent, RoundedCornerShape(10.dp))
+                            .clickable(role = Role.RadioButton) { model.changeAlerts(alerts.copy(delaySecs = d)) },
+                        contentAlignment = Alignment.Center,
+                    ) { Text(delayLabel(d), color = if (on) Tf.Remote else Tf.Text, fontSize = 12.sp) }
+                }
+            }
+        }
+        item {
+            Text(
+                "How long a bell goes unanswered before the phone buzzes. Answering it anywhere first means no buzz.",
+                color = Tf.Secondary,
+                fontSize = 13.sp,
+            )
+        }
+        if (alerts.enabled) {
+            item { Caption("IN THE BACKGROUND") }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!unrestricted) {
+                        Body("Android may pause the connection while the phone sleeps, and alerts then arrive late.")
+                        Pill("Let TuxFlow run in the background") {
+                            context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$pkg")))
+                        }
+                    }
+                    Body(
+                        "On some phones (OnePlus, Xiaomi) also set TuxFlow's battery use to Unrestricted in its app info. " +
+                            "While alerts are on, a quiet \"Alerts\" notification shows the connection.",
+                    )
+                    Pill("App info") {
+                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+private fun delayLabel(secs: Int): String = when {
+    secs == 0 -> "At once"
+    secs < 60 -> "$secs s"
+    else -> "${secs / 60} min"
 }
 
 private fun LazyListScope.hint(text: String) {

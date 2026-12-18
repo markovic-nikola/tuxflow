@@ -52,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,7 +95,9 @@ fun TuxFlowApp(model: AppModel) {
         when (val s = model.screen) {
             Screen.Setup -> SetupScreen(model)
             Screen.Agents -> AgentsScreen(model)
-            is Screen.Terminal -> TerminalScreen(model, s)
+            // A view per session: an alert can switch agents while a terminal is
+            // open, and the old view would stay bound to the old session.
+            is Screen.Terminal -> key(s.session) { TerminalScreen(model, s) }
         }
         model.hostKey?.let { HostKeyDialog(model, it) }
         model.starting?.let { StartSheet(model, it) }

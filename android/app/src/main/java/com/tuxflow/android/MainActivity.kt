@@ -1,5 +1,6 @@
 package com.tuxflow.android
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,5 +27,16 @@ class MainActivity : ComponentActivity() {
                 ),
             ) { TuxFlowApp(model) }
         }
+        AlertService.sync(this)
+        if (savedInstanceState == null) fromAlert(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        fromAlert(intent)
+    }
+
+    private fun fromAlert(intent: Intent?) {
+        intent?.getStringExtra(AlertService.EXTRA_SESSION)?.let { model.openSession(it) }
     }
 }

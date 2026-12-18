@@ -249,7 +249,7 @@ fn the_app_lists_running_and_stopped_agents_as_json() {
     }
     let world = World::new();
     let list = world.agents();
-    assert_eq!(list["protocol"], 1);
+    assert_eq!(list["protocol"], 2);
     let agents = list["agents"].as_array().unwrap();
     let titles: Vec<&str> = agents
         .iter()
@@ -328,6 +328,8 @@ fn a_serve_key_runs_the_app_modes_and_nothing_else() {
         "sh -c 'touch $HOME/pwned'",
         "tuxflow-agents --json; touch $HOME/pwned",
         "tuxflow-agents --bell tf-claude-00000001",
+        "tuxflow-agents --watch '$(touch $HOME/pwned)'",
+        "tuxflow-agents --watch 30 40",
         "internal-sftp",
     ] {
         let out = world.run(&["--serve"], &[("SSH_ORIGINAL_COMMAND", refused)]);
@@ -344,4 +346,71 @@ fn a_serve_key_runs_the_app_modes_and_nothing_else() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(world.started(), "resume\n");
+}
+
+/// --watch prints --json's line at once, again when a bell has gone
+/// unanswered for the delay, and again when it is answered.
+#[test]
+fn the_app_hears_an_unanswered_bell_while_it_watches() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    use std::io::BufRead;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let world = World::new();
+    let mut child = Command::new("bash")
+        .arg(&world.picker)
+        .args(["--watch", "1"])
+        .env("HOME", world.home.path())
+        .env("TMUX_TMPDIR", world.home.path())
+        .env_remove("TMUX")
+        .env("TUXFLOW_TMUX_SOCKET", SOCKET)
+        .env("TUXFLOW_LAUNCH_DIR", world.home.path().join(LAUNCH_ROOT))
+        .env("TUXFLOW_WATCH_TICK", "0.2")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, lines) = mpsc::channel();
+    let out = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            let _ = tx.send(serde_json::from_str::<serde_json::Value>(&line).unwrap());
+        }
+    });
+    let next = || {
+        lines
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a line from --watch")
+    };
+    let claude_rang = |list: &serde_json::Value| list["agents"][0]["rang"].as_i64().unwrap();
+
+    assert_eq!(claude_rang(&next()), 0, "the list as it is, at once");
+    world.picker(&["--bell", "tf-claude-00000001"]);
+    let alert = next();
+    assert!(
+        claude_rang(&alert) > 0,
+        "the bell, once a second has passed:\n{alert}"
+    );
+    assert!(
+        alert["now"].as_i64().unwrap() - claude_rang(&alert) >= 1,
+        "not before the delay:\n{alert}"
+    );
+
+    // Unanswered, it stays: nothing more for the rang_at grace and more.
+    assert!(
+        lines.recv_timeout(Duration::from_secs(3)).is_err(),
+        "a bell nobody answered does not clear itself"
+    );
+    // Answered: the agent prints after its bell (the pane echoes what is typed).
+    world
+        .tmux()
+        .args(["send-keys", "-t", "=tf-claude-00000001:", "x"])
+        .status()
+        .unwrap();
+    assert_eq!(claude_rang(&next()), 0, "answered, so no longer an alert");
+    let _ = child.kill();
+    let _ = child.wait();
 }

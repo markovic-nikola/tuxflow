@@ -11,7 +11,7 @@ import kotlinx.serialization.json.Json
 @Serializable
 data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>) {
     companion object {
-        const val PROTOCOL = 1
+        const val PROTOCOL = 2
         private val json = Json { ignoreUnknownKeys = true }
 
         fun parse(text: String): AgentList {

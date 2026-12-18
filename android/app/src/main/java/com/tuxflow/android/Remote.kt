@@ -29,7 +29,7 @@ class HostKeyProblem(val type: String, val fingerprint: String, val known: Strin
  * Hence the full path (a login shell may not have ~/.local/bin on PATH) and
  * single quotes around anything a shell would expand.
  */
-class Remote(@Volatile var server: Server) {
+class Remote(@Volatile var server: Server, private val keepAliveSecs: Int = 15) {
     private var client: SSHClient? = null
     private val lock = Mutex()
 
@@ -63,7 +63,7 @@ class Remote(@Volatile var server: Server) {
             if (fp != s.hostKeyFingerprint) throw HostKeyProblem(type, fp, s.hostKeyFingerprint)
             throw e
         }
-        c.connection.keepAlive.keepAliveInterval = 15
+        c.connection.keepAlive.keepAliveInterval = keepAliveSecs
         c.authPublickey(s.user, DeviceKey.provider)
         return c
     }
@@ -117,6 +117,40 @@ class Remote(@Volatile var server: Server) {
         if (!out.trimStart().startsWith("{")) throw pickerTooOld()
         AgentList.parse(out)
     }
+
+    /**
+     * `--watch`: hands [onList] every list the picker prints until the
+     * connection ends, which is always by an exception. The picker prints at
+     * least every minute; [silentFor] reports how long it hasn't, so the
+     * caller can call a connection that went quiet dead.
+     */
+    suspend fun watch(delaySecs: Int, onList: (AgentList) -> Unit): Nothing = withContext(Dispatchers.IO) {
+        val c = client()
+        c.startSession().use { session ->
+            val cmd = session.exec("$PICKER --watch '$delaySecs'")
+            lastLine = System.currentTimeMillis()
+            val lines = cmd.inputStream.bufferedReader()
+            while (true) {
+                val line = lines.readLine() ?: break
+                lastLine = System.currentTimeMillis()
+                if (!line.startsWith("{")) throw pickerTooOld()
+                onList(AgentList.parse(line))
+            }
+            val err = cmd.errorStream.readBytes().decodeToString().trim()
+            cmd.join(5, TimeUnit.SECONDS)
+            throw when (cmd.exitStatus) {
+                127 -> RemoteError("tuxflow-agents is not installed on ${server.label}.")
+                // A picker from before --watch refuses it by name, listing the modes it has.
+                126 -> if ("--watch" !in err) pickerTooOld() else RemoteError(err)
+                else -> RemoteError(err.ifEmpty { "${server.label} closed the connection." })
+            }
+        }
+    }
+
+    @Volatile
+    private var lastLine = 0L
+
+    fun silentForMs(): Long = System.currentTimeMillis() - lastLine
 
     private fun pickerTooOld() = RemoteError(
         "${server.label} has an older tuxflow-agents, without what this app needs. " +

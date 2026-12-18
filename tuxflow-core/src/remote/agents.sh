@@ -60,7 +60,10 @@ SOCK=${TUXFLOW_TMUX_SOCKET:-$LIVE_SOCK}                       # override only to
 LAUNCH=${TUXFLOW_LAUNCH_DIR:-$HOME/.local/state/tuxflow/launch} # likewise
 FORMAT="# tuxflow-launch 1"
 # The pane title goes last: it is free text and may itself contain a '|'.
-FMT='#{session_id}|#{session_name}|#{session_path}|#{session_attached}|#{session_activity}|#{host}|#{pane_title}'
+# Activity is the WINDOW's: it moves when the agent prints. session_activity
+# moves only on a client's keys or attach, so an agent working on its own, or
+# one answered by output, read as idle and its bell as never answered.
+FMT='#{session_id}|#{session_name}|#{session_path}|#{session_attached}|#{window_activity}|#{host}|#{pane_title}'
 WORKING_SECS=5 # output within this window = "working", as TuxFlow's own signal
 REFRESH_SECS=15 # list redraw; r redraws at once
 STATE=$HOME/.local/state/tuxflow/agents
@@ -474,6 +477,12 @@ pick_project() {
 #                                  start a stopped agent from its launch file
 #                                  (<file> as --json names it), or one of its
 #                                  twins; attaches like ▶ on the desktop would
+#   --watch [delay]                stay connected for alerts: --json's line
+#                                  now, again whenever the agents whose bell
+#                                  has gone unanswered for <delay> seconds
+#                                  (default 30) change, and every
+#                                  WATCH_BEAT seconds regardless, so the app
+#                                  can tell a live connection from a dead one
 #   --serve                        for a key's forced command: the modes
 #                                  above as $SSH_ORIGINAL_COMMAND, the
 #                                  interactive picker when there is none, and
@@ -481,7 +490,9 @@ pick_project() {
 #
 # APP_PROTOCOL is what the app checks before trusting --json; bump it when
 # its shape changes, and the app's AgentList with it.
-APP_PROTOCOL=1
+APP_PROTOCOL=2
+WATCH_TICK=${TUXFLOW_WATCH_TICK:-2}
+WATCH_BEAT=60
 
 json_str() {
     local s=$1
@@ -572,6 +583,41 @@ app_start() {
     exec "${SHELL:-/bin/sh}" "$file"
 }
 
+# Sessions whose bell has gone unanswered for $1 seconds, as "name:rang-at "
+# words: what an alert is, and what --watch compares between ticks. Asking
+# rang_at also clears what was answered, as --json's reading of it does.
+due_alerts() {
+    local delay=$1 now id name path attached activity host summary at
+    now=$(date +%s)
+    while IFS='|' read -r id name path attached activity host summary; do
+        [[ -e $RANG/$name ]] || continue
+        at=$(rang_at "$name" "$activity")
+        [[ -n $at ]] && ((now - at >= delay)) && printf '%s:%s ' "$name" "$at"
+    done < <(tmux -L "$SOCK" list-sessions -F "$FMT" 2>/dev/null)
+}
+
+# Until the connection drops: a write to a closed ssh channel ends the loop
+# with SIGPIPE. Each heartbeat re-primes, so the bell hook comes back after a
+# tmux server restart while a phone is listening, even if no picker runs.
+app_watch() {
+    local delay=${1:-30} due last=- beat=0 now
+    [[ $delay =~ ^[0-9]+$ ]] && ((delay <= 3600)) || app_fail "not a delay in seconds: $delay"
+    while true; do
+        now=$(date +%s)
+        due=$(due_alerts "$delay")
+        if ((now - beat >= WATCH_BEAT)); then
+            prime
+            beat=$now
+            last=-
+        fi
+        if [[ $due != "$last" ]]; then
+            emit_json
+            last=$due
+        fi
+        sleep "$WATCH_TICK"
+    done
+}
+
 # The forced command of a key that may reach agents and nothing else:
 # command="~/.local/bin/tuxflow-agents --serve" in authorized_keys. sshd hands
 # the client's command over unparsed; it is split on whitespace here and never
@@ -593,14 +639,16 @@ app_serve() {
         --list\|1) draw; exit 0 ;;
         --attach\|2) app_attach "${argv[1]}" ;;
         --start\|2 | --start\|3) app_start "${argv[1]}" "${argv[2]:-new}" ;;
+        --watch\|1 | --watch\|2) app_watch "${argv[1]:-30}" ;;
     esac
-    app_fail "this key may only run tuxflow-agents --json, --attach or --start" 126
+    app_fail "this key may only run tuxflow-agents --json, --attach, --start or --watch" 126
 }
 
 case ${1:-} in
     --json) emit_json; exit 0 ;;
     --attach) app_attach "${2:?session id}" ;;
     --start) app_start "${2:?launch file}" "${3:-new}" ;;
+    --watch) app_watch "${2:-30}" ;;
     --serve) app_serve ;;
 esac
 

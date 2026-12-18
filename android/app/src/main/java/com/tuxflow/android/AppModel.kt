@@ -59,6 +59,18 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         clamped.save(getApplication())
     }
 
+    /** Whether the phone listens for agents that need the user (AlertService). */
+    var alerts by mutableStateOf(AlertSettings.load(app))
+        private set
+
+    fun changeAlerts(new: AlertSettings) {
+        if (new == alerts) return
+        val delayChanged = new.delaySecs != alerts.delaySecs
+        alerts = new
+        new.save(getApplication())
+        AlertService.sync(getApplication(), restart = delayChanged)
+    }
+
     /** Settings, drawn over whatever screen is open, so a terminal stays connected beneath it. */
     var settingsOpen by mutableStateOf(false)
         private set
@@ -106,6 +118,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         remote?.disconnect()
         remote = Remote(s)
         list = null
+        AlertService.sync(getApplication(), restart = true)
     }
 
     /** Connect and read the list once; the setup screen's last step. */
@@ -148,6 +161,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         remote?.server = trusted
         hostKey = null
         connect()
+        AlertService.sync(getApplication(), restart = true)
     }
 
     fun dismissHostKey() {
@@ -182,6 +196,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** A tapped alert: the agent it named, attached, once the list says it is still there. */
+    fun openSession(session: String) {
+        if (server == null) return
+        if ((screen as? Screen.Terminal)?.agent?.session == session) return
+        viewModelScope.launch {
+            if (!load()) return@launch
+            val agent = list?.agents?.firstOrNull { it.session == session && it.running } ?: return@launch
+            (screen as? Screen.Terminal)?.session?.finishIfRunning()
+            settingsOpen = false
+            open(agent)
+        }
+    }
+
     fun start(agent: Agent, how: String) {
         starting = null
         openTerminal(agent, Remote.startCommand(agent, how))
@@ -203,6 +230,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             transport,
         )
         transport.session = session
+        AlertService.dismiss(getApplication(), agent.session)
         stopPolling()
         endedWith = null
         screen = Screen.Terminal(agent, command, session)

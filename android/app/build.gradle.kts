@@ -77,6 +77,13 @@ abstract class TuxFlowIcon : DefaultTask() {
         File(out, "drawable/ic_launcher_foreground.xml").writeText(
             vector("""<group android:pivotX="$half" android:pivotY="$half" android:scaleX="$SAFE_ZONE" android:scaleY="$SAFE_ZONE">$tux</group>"""),
         )
+        // Notifications draw the icon as a mask in a 24 dp slot: the Tux unshrunk
+        // (no launcher safe zone), its ink centred on the canvas.
+        val dy = size / 2 - TUX_CENTRE_Y * size
+        File(out, "drawable/ic_notification.xml").writeText(
+            vector("""<group android:translateY="$dy">$tux</group>""")
+                .replace("""android:width="108dp" android:height="108dp"""", """android:width="24dp" android:height="24dp""""),
+        )
         File(out, "values/ic_launcher_colors.xml").writeText(
             """<?xml version="1.0" encoding="utf-8"?>
 <resources><color name="ic_launcher_background">$gold</color></resources>
@@ -87,6 +94,14 @@ abstract class TuxFlowIcon : DefaultTask() {
     private companion object {
         /** How much of the desktop icon's span the Tux keeps inside the launcher's mask. */
         const val SAFE_ZONE = 0.62f
+
+        /**
+         * Where the Tux's ink is centred vertically, as a share of the desktop
+         * icon's height (its lines reach right, so it sits high in the square).
+         * Measured by rendering the SVG and trimming to the ink; re-measure if
+         * the logo changes.
+         */
+        const val TUX_CENTRE_Y = 0.43f
     }
 }
 

@@ -483,6 +483,15 @@ pick_project() {
 #                                  (default 30) change, and every
 #                                  WATCH_BEAT seconds regardless, so the app
 #                                  can tell a live connection from a dead one
+#   --peek <session id> [lines]    the last <lines> (default 20, at most
+#                                  PEEK_MAX) non-blank lines of the agent's
+#                                  screen as plain text: what a quick reply
+#                                  answers, shown before it is sent
+#   --send <session id> keys|text  a quick reply, read from stdin: `keys` is
+#                                  up to 8 of the key names SEND_KEYS allows
+#                                  (a menu choice, Escape), `text` up to
+#                                  SEND_MAX bytes typed as one bracketed
+#                                  paste and then Enter. Answers the bell.
 #   --serve                        for a key's forced command: the modes
 #                                  above as $SSH_ORIGINAL_COMMAND, the
 #                                  interactive picker when there is none, and
@@ -490,9 +499,12 @@ pick_project() {
 #
 # APP_PROTOCOL is what the app checks before trusting --json; bump it when
 # its shape changes, and the app's AgentList with it.
-APP_PROTOCOL=2
+APP_PROTOCOL=3
 WATCH_TICK=${TUXFLOW_WATCH_TICK:-2}
 WATCH_BEAT=60
+PEEK_MAX=60
+SEND_MAX=4096
+SEND_KEYS='^([0-9]|Escape|Enter|Up|Down|Left|Right|Tab|BTab|Space|y|n)$'
 
 json_str() {
     local s=$1
@@ -561,6 +573,57 @@ app_attach() {
     rm -f "$RANG/$name"
     prime
     exec tmux -L "$SOCK" attach -t "$id"
+}
+
+# The session a quick reply or a peek is for, by the id --json handed out.
+# Prints its name; fails as --attach does when it has gone.
+app_session() {
+    [[ $1 =~ ^\$[0-9]+$ ]] || app_fail "not a session id: $1"
+    tmux -L "$SOCK" display-message -p -t "$1" '#{session_name}' 2>/dev/null ||
+        app_fail "that session just ended" 3
+}
+
+app_peek() {
+    local id=$1 lines=${2:-20}
+    app_session "$id" >/dev/null
+    [[ $lines =~ ^[0-9]+$ ]] && ((lines >= 1 && lines <= PEEK_MAX)) || app_fail "not a line count: $lines"
+    # The visible screen, wrapped lines joined, trailing blanks dropped: a
+    # TUI pads its frame with them and they would push the question out.
+    tmux -L "$SOCK" capture-pane -p -J -t "$id" | sed 's/[[:space:]]*$//' | grep -v '^$' | tail -n "$lines"
+}
+
+# Typed into the agent's pane by tmux itself, so no client attaches and the
+# window keeps the size the desktop gave it. Text goes as one bracketed paste
+# (where the agent asked for those), so a line break in it is part of the
+# reply rather than an Enter halfway through; the Enter after it is its own
+# key a moment later, as the desktop's composer sends it.
+app_send() {
+    local id=$1 how=$2 name payload k buffer=tuxflow-reply-$$
+    local -a keys
+    name=$(app_session "$id") || exit
+    payload=$(head -c $((SEND_MAX + 1)))
+    (($(printf '%s' "$payload" | wc -c) <= SEND_MAX)) || app_fail "a reply of at most $SEND_MAX bytes"
+    case $how in
+        keys)
+            read -r -a keys <<<"$payload"
+            ((${#keys[@]} >= 1 && ${#keys[@]} <= 8)) || app_fail "1 to 8 keys, not ${#keys[@]}"
+            for k in "${keys[@]}"; do
+                [[ $k =~ $SEND_KEYS ]] || app_fail "not a key a reply sends: $k"
+            done
+            tmux -L "$SOCK" send-keys -t "$id" "${keys[@]}" || app_fail "the keys did not reach $name" 3
+            ;;
+        text)
+            [[ $payload == *[![:space:]]* ]] || app_fail "nothing to send"
+            printf '%s' "$payload" | tmux -L "$SOCK" load-buffer -b "$buffer" - &&
+                tmux -L "$SOCK" paste-buffer -p -d -b "$buffer" -t "$id" ||
+                app_fail "the reply did not reach $name" 3
+            sleep 0.1
+            tmux -L "$SOCK" send-keys -t "$id" Enter
+            ;;
+        *) app_fail "send how? keys or text, not $how" ;;
+    esac
+    rm -f "$RANG/$name"
+    exit 0
 }
 
 app_start() {
@@ -640,8 +703,11 @@ app_serve() {
         --attach\|2) app_attach "${argv[1]}" ;;
         --start\|2 | --start\|3) app_start "${argv[1]}" "${argv[2]:-new}" ;;
         --watch\|1 | --watch\|2) app_watch "${argv[1]:-30}" ;;
+        --peek\|2) app_peek "${argv[1]}"; exit 0 ;;
+        --peek\|3) app_peek "${argv[1]}" "${argv[2]}"; exit 0 ;;
+        --send\|3) app_send "${argv[1]}" "${argv[2]}" ;;
     esac
-    app_fail "this key may only run tuxflow-agents --json, --attach, --start or --watch" 126
+    app_fail "this key may only run tuxflow-agents --json, --attach, --start, --watch, --peek or --send" 126
 }
 
 case ${1:-} in
@@ -649,6 +715,8 @@ case ${1:-} in
     --attach) app_attach "${2:?session id}" ;;
     --start) app_start "${2:?launch file}" "${3:-new}" ;;
     --watch) app_watch "${2:-30}" ;;
+    --peek) app_peek "${2:?session id}" "${3:-20}"; exit 0 ;;
+    --send) app_send "${2:?session id}" "${3:?keys or text}" ;;
     --serve) app_serve ;;
 esac
 

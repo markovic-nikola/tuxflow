@@ -58,12 +58,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.draw.alpha
 
 /** As the terminal draws text: cell by cell, so no ligatures. */
 private val NO_LIGATURES = TextStyle(fontFeatureSettings = "liga 0, calt 0")
 
 /** Settings' sub-pages, in the index's order. */
-enum class SettingsPage(val title: String) { Font("Font"), Colours("Colours"), Keys("Extra keys"), Alerts("Alerts"), Server("Server") }
+enum class SettingsPage(val title: String) { Font("Font"), Colours("Colours"), Keys("Extra keys"), Replies("Quick replies"), Alerts("Alerts"), Server("Server") }
 
 /**
  * Settings: an index of the four groups (each showing its current value),
@@ -108,6 +110,7 @@ fun SettingsScreen(model: AppModel) {
                     SettingsPage.Font -> FontPage(model)
                     SettingsPage.Colours -> ColoursPage(model)
                     SettingsPage.Keys -> KeysPage(model)
+                    SettingsPage.Replies -> RepliesPage(model)
                     SettingsPage.Alerts -> AlertsPage(model)
                     SettingsPage.Server -> ServerPage(model)
                 }
@@ -129,6 +132,11 @@ private fun IndexPage(model: AppModel) {
             SettingsPage.Font to "${look.font.label}, ${look.size}",
             SettingsPage.Colours to model.theme.name(),
             SettingsPage.Keys to "${look.keys.size} keys",
+            SettingsPage.Replies to when (val n = model.savedReplies.size) {
+                0 -> "Built-in only"
+                1 -> "1 of your own"
+                else -> "$n of your own"
+            },
             SettingsPage.Alerts to if (model.alerts.enabled) "On · ${delayLabel(model.alerts.delaySecs)}" else "Off",
             SettingsPage.Server to (s?.let { "${it.user}@${it.host}" } ?: "Not set"),
         )
@@ -253,6 +261,62 @@ private fun KeysPage(model: AppModel) {
         }
         if (look.keys != ExtraKey.DEFAULT) {
             item(key = "reset-keys") { Pill("Back to the default keys") { model.changeLook(look.copy(keys = ExtraKey.DEFAULT)) } }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun RepliesPage(model: AppModel) {
+    val saved = model.savedReplies
+    var draft by remember { mutableStateOf("") }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { Spacer(Modifier.height(4.dp)) }
+        hint(
+            "Sent with one tap to an agent waiting for you: from its reply sheet in the agent list, " +
+                "or as a suggestion under Reply on its alert. A reply is typed and then Enter is pressed.",
+        )
+        item(key = "built-in") {
+            Caption("BUILT IN")
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "1  2  3 pick a numbered choice · Esc leaves a question · continue",
+                color = Tf.Secondary,
+                fontSize = 13.sp,
+            )
+        }
+        item(key = "own") { Caption("YOUR OWN") }
+        items(saved, key = { "r-$it" }) { text ->
+            val i = saved.indexOf(text)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(Tf.Card)
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text, color = Tf.Text, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                SmallButton("↑", enabled = i > 0) { model.changeSavedReplies(saved.swap(i, i - 1)) }
+                SmallButton("↓", enabled = i < saved.lastIndex) { model.changeSavedReplies(saved.swap(i, i + 1)) }
+                SmallButton("✕") { model.changeSavedReplies(saved - text) }
+            }
+        }
+        item(key = "add") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.take(SavedReplies.MAX_LENGTH) },
+                    placeholder = { Text("e.g. run the tests", color = Tf.Dim) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    colors = fieldColors(),
+                )
+                val ok = draft.isNotBlank() && draft.trim() !in saved
+                Pill("Add", Modifier.then(if (ok) Modifier else Modifier.alpha(0.4f))) {
+                    if (ok) {
+                        model.changeSavedReplies(saved + draft.trim())
+                        draft = ""
+                    }
+                }
+            }
         }
         item { Spacer(Modifier.height(16.dp)) }
     }

@@ -126,6 +126,41 @@ impl World {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// The picker run with `input` on its stdin, as the app sends a reply.
+    fn fed(&self, args: &[&str], input: &str) -> std::process::Output {
+        use std::io::Write;
+        let mut child = Command::new("bash")
+            .arg(&self.picker)
+            .args(args)
+            .env("HOME", self.home.path())
+            .env("TMUX_TMPDIR", self.home.path())
+            .env_remove("TMUX")
+            .env("TUXFLOW_TMUX_SOCKET", SOCKET)
+            .env("TUXFLOW_LAUNCH_DIR", self.home.path().join(LAUNCH_ROOT))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// What `session`'s pane shows now.
+    fn screen(&self, session: &str) -> String {
+        let out = self
+            .tmux()
+            .args(["capture-pane", "-p", "-t", session])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
     /// The interactive picker with `keys` typed at it, until it quits.
     /// Returns what the launch scripts it ran left behind.
     fn typing(&self, keys: &str) -> String {
@@ -249,7 +284,7 @@ fn the_app_lists_running_and_stopped_agents_as_json() {
     }
     let world = World::new();
     let list = world.agents();
-    assert_eq!(list["protocol"], 2);
+    assert_eq!(list["protocol"], 3);
     let agents = list["agents"].as_array().unwrap();
     let titles: Vec<&str> = agents
         .iter()
@@ -330,6 +365,9 @@ fn a_serve_key_runs_the_app_modes_and_nothing_else() {
         "tuxflow-agents --bell tf-claude-00000001",
         "tuxflow-agents --watch '$(touch $HOME/pwned)'",
         "tuxflow-agents --watch 30 40",
+        "tuxflow-agents --peek",
+        "tuxflow-agents --send '$1'",
+        "tuxflow-agents --send '$1' text extra",
         "internal-sftp",
     ] {
         let out = world.run(&["--serve"], &[("SSH_ORIGINAL_COMMAND", refused)]);
@@ -413,4 +451,118 @@ fn the_app_hears_an_unanswered_bell_while_it_watches() {
     assert_eq!(claude_rang(&next()), 0, "answered, so no longer an alert");
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// A quick reply: --peek shows the agent's screen, --send types keys or a
+/// text into it without attaching, and answers its bell.
+#[test]
+fn the_app_reads_an_agents_screen_and_answers_it() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    let session = "tf-claude-00000001";
+    // An "agent" that echoes what reaches it, and asks something first.
+    assert!(
+        world
+            .tmux()
+            .args(["respawn-pane", "-k", "-t", session])
+            .arg("printf 'Edit checkout.ts?\\n1. Yes\\n2. No\\n'; stty -echo; exec cat")
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let id = world.agents()["agents"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        world.picker(&["--peek", &id, "2"]),
+        "1. Yes\n2. No\n",
+        "the last lines, blanks dropped"
+    );
+    assert!(
+        world
+            .picker(&["--peek", &id])
+            .starts_with("Edit checkout.ts?")
+    );
+
+    world.run(&["--bell", session], &[]);
+    assert!(world.rang(session));
+    let keys = world.fed(&["--send", &id, "keys"], "1 Enter\n");
+    assert!(
+        keys.status.success(),
+        "{}",
+        String::from_utf8_lossy(&keys.stderr)
+    );
+    assert!(!world.rang(session), "a reply answers the bell");
+    let text = world.fed(&["--send", &id, "text"], "run the tests\nthen commit\n");
+    assert!(
+        text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let screen = world.screen(session);
+    assert!(
+        screen.contains("\n1\n"),
+        "the menu key and Enter:\n{screen}"
+    );
+    assert!(
+        screen.contains("run the tests\nthen commit\n"),
+        "the text, its line break kept, then Enter:\n{screen}"
+    );
+    assert_eq!(
+        world.agents()["agents"][0]["attached"],
+        0,
+        "nothing attached to type"
+    );
+
+    for (args, input) in [
+        (vec!["--send", &id, "keys"], "rm -rf"),
+        (vec!["--send", &id, "keys"], "1 2 3 4 5 6 7 8 9"),
+        (vec!["--send", &id, "keys"], ""),
+        (vec!["--send", &id, "text"], "   \n"),
+        (vec!["--send", &id, "paste"], "hi"),
+        (vec!["--send", "tf-claude-00000001", "text"], "hi"),
+        (vec!["--peek", &id, "0"], ""),
+        (vec!["--peek", &id, "1000"], ""),
+    ] {
+        let out = world.fed(&args, input);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?} {input:?} must be refused"
+        );
+    }
+    let long = "x".repeat(4097);
+    assert_eq!(
+        world.fed(&["--send", &id, "text"], &long).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        world.fed(&["--send", "$999", "text"], "hi").status.code(),
+        Some(3),
+        "a session that has gone"
+    );
+    let screen_after = world.screen(session);
+    assert!(
+        !screen_after.contains("rm -rf") && !screen_after.contains("xxxx"),
+        "{screen_after}"
+    );
+
+    // Through the restricted key, quoted as the app quotes.
+    let served = world.run(
+        &["--serve"],
+        &[(
+            "SSH_ORIGINAL_COMMAND",
+            &format!("tuxflow-agents --peek '{id}' '2'"),
+        )],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&served.stdout),
+        "run the tests\nthen commit\n"
+    );
 }

@@ -147,6 +147,44 @@ class Remote(@Volatile var server: Server, private val keepAliveSecs: Int = 15) 
         }
     }
 
+    /** `--peek`: the last [lines] non-blank lines of a running agent's screen, as plain text. */
+    suspend fun peek(sessionId: String, lines: Int = 20): String =
+        run("$PICKER --peek '$sessionId' '$lines'", null).trimEnd()
+
+    /** `--send`: a quick reply typed into a running agent; answers its bell. */
+    suspend fun send(sessionId: String, reply: QuickReply) {
+        run("$PICKER --send '$sessionId' '${reply.mode}'", reply.payload)
+    }
+
+    /**
+     * One short command: [input] (if any) on its stdin, then EOF; its stdout
+     * when it exits 0. A picker from before these modes refuses them by name.
+     */
+    private suspend fun run(command: String, input: String?): String = withContext(Dispatchers.IO) {
+        client().startSession().use { session ->
+            val watchdog = launch {
+                delay(ANSWER_WITHIN_MS)
+                session.close()
+            }
+            try {
+                val cmd = session.exec(command)
+                cmd.outputStream.use { if (input != null) it.write(input.toByteArray()) }
+                val out = cmd.inputStream.readBytes().decodeToString()
+                val err = cmd.errorStream.readBytes().decodeToString().trim().removePrefix("tuxflow-agents: ")
+                cmd.join(5, TimeUnit.SECONDS)
+                when (cmd.exitStatus) {
+                    0 -> out
+                    126 -> throw if ("--send" !in err) pickerTooOld() else RemoteError(err)
+                    127 -> throw RemoteError("tuxflow-agents is not installed on ${server.label}.")
+                    null -> throw RemoteError("${server.label} did not answer.")
+                    else -> throw RemoteError(err.ifEmpty { "${server.label} refused it." }.replaceFirstChar { it.uppercase() })
+                }
+            } finally {
+                watchdog.cancel()
+            }
+        }
+    }
+
     @Volatile
     private var lastLine = 0L
 

@@ -18,6 +18,7 @@ import android.os.IBinder
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 
 /** Whether to listen for agents that need the user, and how long a bell must go unanswered first. */
 data class AlertSettings(val enabled: Boolean = false, val delaySecs: Int = DEFAULT_DELAY) {
@@ -76,9 +78,11 @@ sealed interface AlertStatus {
 class AlertService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var remote: Remote? = null
-    /** Session name -> the bell it was notified for. */
-    private val notified = mutableMapOf<String, Long>()
+    /** Session name -> the bell it was notified for, and what its screen showed then. */
+    private val notified = ConcurrentHashMap<String, Long>()
+    private val peeks = ConcurrentHashMap<String, String>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var lastList: AgentList? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -102,6 +106,7 @@ class AlertService : Service() {
             remote?.disconnect()
             wake.trySend(Unit)
         }
+        if (intent?.action == ACTION_REPLY) reply(intent)
         return START_STICKY
     }
 
@@ -131,7 +136,7 @@ class AlertService : Service() {
                 try {
                     r.watch(settings.delaySecs) { list ->
                         backoff = 2
-                        onList(list, settings.delaySecs, server)
+                        onList(list, settings.delaySecs, server, r)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -158,29 +163,65 @@ class AlertService : Service() {
         }
     }
 
-    private fun onList(list: AgentList, delaySecs: Int, server: Server) {
+    private fun onList(list: AgentList, delaySecs: Int, server: Server, r: Remote) {
         val due = list.agents.filter { it.running && it.rang > 0 && list.now - it.rang >= delaySecs }
         val nm = NotificationManagerCompat.from(this)
         for (a in due) {
             if (notified[a.session] == a.rang) continue
             notified[a.session] = a.rang
-            if (canNotify(this)) nm.notify(a.session, ALERT_ID, alert(a))
+            peeks.remove(a.session)
+            if (!canNotify(this)) continue
+            nm.notify(a.session, ALERT_ID, alert(a))
+            // Then what it is asking, so a reply from the alert is not a blind one.
+            val id = a.id ?: continue
+            scope.launch(Dispatchers.IO) {
+                val lines = try {
+                    r.peek(id, PEEK_LINES)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@launch
+                }
+                if (notified[a.session] != a.rang || lines.isBlank()) return@launch
+                peeks[a.session] = lines
+                nm.notify(a.session, ALERT_ID, alert(a))
+            }
         }
         for (session in notified.keys - due.map { it.session }.toSet()) {
             notified.remove(session)
+            peeks.remove(session)
             nm.cancel(session, ALERT_ID)
         }
+        lastList = list
         val running = list.agents.count { it.running }
         status.value = AlertStatus.Listening(running)
         show(watching("Watching $running agent${if (running == 1) "" else "s"} on ${server.label}"))
     }
 
-    private fun alert(a: Agent): Notification =
-        NotificationCompat.Builder(this, ALERTS)
+    /**
+     * An agent that needs the user: its screen's last lines when they have
+     * been read, [problem] when a reply from here failed, and the replies —
+     * 1 and 2 as buttons (Android allows three), the rest as suggestions
+     * under Reply, which also takes typing.
+     */
+    private fun alert(a: Agent, problem: String? = null): Notification {
+        val lines = peeks[a.session]
+        val text = problem ?: a.summary.ifEmpty { "Needs you" }
+        val choices = (listOf("continue") + SavedReplies.load(this)).distinct().toTypedArray<CharSequence>()
+        return NotificationCompat.Builder(this, ALERTS)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(Tf.Remote.toArgb())
             .setContentTitle("${a.title} · ${a.project}")
-            .setContentText(a.summary.ifEmpty { "Needs you" })
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(if (lines != null) listOfNotNull(problem, lines).joinToString("\n") else text))
+            .addAction(replyAction(a, QuickReply.BUILT_IN[0]))
+            .addAction(replyAction(a, QuickReply.BUILT_IN[1]))
+            .addAction(
+                NotificationCompat.Action.Builder(R.drawable.ic_notification, "Reply", replyIntent(a, null, mutable = true))
+                    .addRemoteInput(RemoteInput.Builder(KEY_TEXT).setLabel("Reply to ${a.title}").setChoices(choices).build())
+                    .setAllowGeneratedReplies(false)
+                    .build(),
+            )
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOnlyAlertOnce(true)
@@ -195,6 +236,66 @@ class AlertService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
+            .build()
+    }
+
+    private fun replyAction(a: Agent, r: QuickReply) =
+        NotificationCompat.Action.Builder(R.drawable.ic_notification, r.label, replyIntent(a, r, mutable = false)).build()
+
+    /** To this service: [r], or with [r] null the text typed under Reply (which needs a mutable intent). */
+    private fun replyIntent(a: Agent, r: QuickReply?, mutable: Boolean): PendingIntent {
+        val intent = Intent(this, AlertService::class.java)
+            .setAction(ACTION_REPLY)
+            .putExtra(EXTRA_SESSION, a.session)
+            .putExtra(EXTRA_ID, a.id)
+            .putExtra(EXTRA_KEYS, r?.keys)
+            .putExtra(EXTRA_TEXT, r?.text)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
+        return PendingIntent.getService(this, "${a.session}/${r?.label ?: "typed"}".hashCode(), intent, flags)
+    }
+
+    /** A reply from an alert: sent over this service's own connection, and the alert goes once it lands. */
+    private fun reply(intent: Intent) {
+        val session = intent.getStringExtra(EXTRA_SESSION) ?: return
+        val id = intent.getStringExtra(EXTRA_ID) ?: return
+        val typed = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_TEXT)?.toString()?.trim()
+        val r = when {
+            !typed.isNullOrEmpty() -> QuickReply.typed(typed)
+            intent.getStringExtra(EXTRA_KEYS) != null -> QuickReply(intent.getStringExtra(EXTRA_KEYS)!!, keys = intent.getStringExtra(EXTRA_KEYS))
+            intent.getStringExtra(EXTRA_TEXT) != null -> QuickReply.typed(intent.getStringExtra(EXTRA_TEXT)!!)
+            else -> return
+        }
+        val server = Server.load(this) ?: return
+        scope.launch(Dispatchers.IO) {
+            val nm = NotificationManagerCompat.from(this@AlertService)
+            try {
+                (remote ?: Remote(server)).send(id, r)
+                // Cancelling alone is not enough after a typed reply: Android 15
+                // keeps a notification it was replied in on screen until the app
+                // posts to it again. So it says what was sent and times out itself.
+                val a = lastList?.agents?.firstOrNull { it.session == session }
+                if (canNotify(this@AlertService)) nm.notify(session, ALERT_ID, sent(a?.let { "${it.title} · ${it.project}" } ?: "Sent", r.label))
+                delay(SENT_SHOWN_MS)
+                nm.cancel(session, ALERT_ID)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Back as it was, saying why, so the reply can be tried again or made in the app.
+                val a = lastList?.agents?.firstOrNull { it.session == session } ?: return@launch
+                if (canNotify(this@AlertService)) nm.notify(session, ALERT_ID, alert(a, "Not sent: ${e.message ?: e.javaClass.simpleName}"))
+            }
+        }
+    }
+
+    private fun sent(title: String, label: String): Notification =
+        NotificationCompat.Builder(this, ALERTS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(Tf.Remote.toArgb())
+            .setContentTitle(title)
+            .setContentText("Sent: $label")
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setTimeoutAfter(SENT_SHOWN_MS)
             .build()
 
     private fun watching(text: String): Notification =
@@ -227,6 +328,13 @@ class AlertService : Service() {
         private const val SILENT_MS = 150_000L // the picker's WATCH_BEAT is 60 s
         private const val MAX_BACKOFF = 60
         private const val ACTION_RESTART = "restart"
+        private const val ACTION_REPLY = "reply"
+        private const val EXTRA_ID = "id"
+        private const val EXTRA_KEYS = "keys"
+        private const val EXTRA_TEXT = "text"
+        private const val KEY_TEXT = "typed"
+        private const val PEEK_LINES = 8
+        private const val SENT_SHOWN_MS = 2_500L
         const val EXTRA_SESSION = "session"
 
         val status: MutableStateFlow<AlertStatus> = MutableStateFlow(AlertStatus.Off)

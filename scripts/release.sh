@@ -4,6 +4,33 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# Usage: scripts/release.sh [--ci-checked] [MAJOR.MINOR.PATCH]
+#
+# --ci-checked takes CI's run of fmt, clippy and the tests in place of the
+# local one, which on a slow disk ties the machine up for many minutes. It is
+# accepted only when a successful CI run on main names a commit whose sources
+# equal HEAD's outside packaging/aur (the release workflow's PKGBUILD bump
+# lands there with no CI run of its own); otherwise the script stops.
+CI_CHECKED=0
+ARGS=()
+for arg in "$@"; do
+    case $arg in
+        --ci-checked) CI_CHECKED=1 ;;
+        *) ARGS+=("$arg") ;;
+    esac
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
+
+ci_passed() {
+    local sha
+    command -v gh >/dev/null || { echo "Error: --ci-checked needs the gh CLI."; return 1; }
+    for sha in $(gh run list --workflow CI --branch main --status success --limit 20 --json headSha -q '.[].headSha'); do
+        git merge-base --is-ancestor "$sha" HEAD 2>/dev/null || continue
+        git diff --quiet "$sha" HEAD -- . ':(exclude)packaging/aur' && return 0
+    done
+    return 1
+}
+
 # Refuse to release from a dirty tree. The cargo fmt step below commits
 # whatever it finds as "cargo fmt", so any unrelated work left uncommitted
 # gets swallowed under that message — and tagged and pushed seconds later,
@@ -48,9 +75,14 @@ if ! git diff --quiet; then
     git commit -m "cargo fmt"
     echo "  Auto-committed formatting fixes"
 fi
-cargo clippy --all-targets -- -W clippy::all 2>&1 | grep -q "^error" && { echo "Error: clippy errors found."; exit 1; }
-cargo test --all || { echo "Error: tests failed."; exit 1; }
-echo "  All checks passed."
+if ((CI_CHECKED)); then
+    ci_passed || { echo "Error: no successful CI run on main covers these sources. Push and wait for CI, or drop --ci-checked."; exit 1; }
+    echo "  CI passed on these exact sources; skipped the local clippy and tests."
+else
+    cargo clippy --all-targets -- -W clippy::all 2>&1 | grep -q "^error" && { echo "Error: clippy errors found."; exit 1; }
+    cargo test --all || { echo "Error: tests failed."; exit 1; }
+    echo "  All checks passed."
+fi
 echo ""
 
 TODAY=$(date +%Y-%m-%d)

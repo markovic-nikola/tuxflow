@@ -494,6 +494,13 @@ impl Image {
         (n >= min).then(|| ((sx / n as u64) as i16, (sy / n as u64) as i16))
     }
 
+    /// Whether a rectangle differs from the same one in `other`.
+    pub fn differs(&self, other: &Image, (x, y, w, h): (u32, u32, u32, u32)) -> bool {
+        (y..(y + h).min(self.height)).any(|yy| {
+            (x..(x + w).min(self.width)).any(|xx| self.pixel(xx, yy) != other.pixel(xx, yy))
+        })
+    }
+
     /// Mean luminance (0–255) of a rectangle.
     pub fn luma(&self, x: u32, y: u32, w: u32, h: u32) -> f64 {
         let mut sum = 0.0;

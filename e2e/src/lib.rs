@@ -153,7 +153,15 @@ impl E2e {
         let state = root.join("s");
         let cache = root.join("k");
         let runtime = root.join("r");
-        for d in [&home, &config, &state, &cache, &runtime, &root.join("bin")] {
+        for d in [
+            &home,
+            &config,
+            &state,
+            &cache,
+            &runtime,
+            &root.join("bin"),
+            &root.join("cwd"),
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
         // Ubuntu's bash.bashrc greets a sudo-group user with a hint on
@@ -298,7 +306,9 @@ impl E2e {
         let mut cmd = Command::new(&self.bin);
         cmd.args(args)
             .env_clear()
-            .current_dir(&self.root)
+            // Launched with nothing saved and no argument, the app lives in
+            // its cwd as an unsaved project: make that an empty directory.
+            .current_dir(self.root.join("cwd"))
             .env("PATH", path.join(":"))
             .env("HOME", &self.home)
             .env("USER", &user)
@@ -536,6 +546,28 @@ impl App<'_> {
     pub fn click(&self, x: i16, y: i16) {
         self.focus();
         self.e.x.click(x, y);
+    }
+
+    /// Waits for the screen to stop changing (≤ 2 s): after a step that
+    /// opens a palette, menu or form, whose input takes focus a frame
+    /// later — keys sent sooner land nowhere.
+    pub fn settle(&self) {
+        self.e
+            .x
+            .settle(Duration::from_millis(150), Duration::from_secs(2));
+    }
+
+    /// Runs `act`, then waits until `region` of the screen has changed
+    /// (≤ 10 s) and the screen has settled. `settle` alone can return
+    /// before a slow frame lands — two equal captures from BEFORE the
+    /// menu or form appeared — and the next click then hits nothing.
+    pub fn until_changed(&self, region: (u32, u32, u32, u32), what: &str, act: impl FnOnce()) {
+        let before = self.e.x.capture();
+        act();
+        wait_until(what, Duration::from_secs(10), || {
+            self.e.x.capture().differs(&before, region)
+        });
+        self.settle();
     }
 
     pub fn title(&self) -> String {

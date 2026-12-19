@@ -15,13 +15,13 @@ jobs:
     name: Build & Package
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
@@ -58,7 +58,7 @@ jobs:
           tar czf "${ARCHIVE_DIR}.tar.gz" "$ARCHIVE_DIR"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |
@@ -138,3 +138,56 @@ jobs:
             sleep 5
           done
           exit 1
+
+  # The phone app, signed with the key the installed app was signed with
+  # (Android installs an update only under that key), attached to the release
+  # the job above created. A job of its own so a Gradle failure never holds up
+  # the .deb, apt or AUR. The keystore and its passwords are repository
+  # secrets; without them no APK is published (an unsigned or debug-signed one
+  # could never update the app people have).
+  android:
+    name: Android APK
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/android-setup
+
+      - name: Build the signed APK and attach it to the release
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set — no APK published"
+            exit 0
+          fi
+          signing="$RUNNER_TEMP/android-signing"
+          mkdir -p "$signing"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$signing/release.keystore"
+          # The properties file android/app/build.gradle.kts reads; keyPassword
+          # falls back to the store password there.
+          {
+            echo "storeFile=$signing/release.keystore"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            if [ -n "${KEY_PASSWORD:-}" ]; then echo "keyPassword=$KEY_PASSWORD"; fi
+          } > "$signing/signing.properties"
+
+          cd android
+          TUXFLOW_ANDROID_SIGNING="$signing/signing.properties" ./gradlew --no-daemon :app:assembleRelease
+          rm -rf "$signing"
+
+          # Signed or nothing: without a signing config Gradle names the file
+          # app-release-unsigned.apk, and this copy fails.
+          apk="$RUNNER_TEMP/tuxflow-${GITHUB_REF_NAME#v}-android.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk" | grep -i "sha-256"
+          gh release upload "$GITHUB_REF_NAME" "$apk" --clobber

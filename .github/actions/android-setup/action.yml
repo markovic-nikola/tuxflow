@@ -1,0 +1,18 @@
+# What the phone app's Gradle build needs on a runner, shared by CI and the
+# release: JDK 21 and a Gradle cache. The runner image carries the Android SDK
+# (ANDROID_HOME) with its licences accepted, so the Android Gradle plugin
+# installs the platform the build names (37.1) on its own.
+name: Android build setup
+description: JDK 21 and a Gradle cache for android/
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: "21"
+        cache: gradle
+        cache-dependency-path: |
+          android/**/*.gradle*
+          android/gradle/libs.versions.toml
+          android/gradle/wrapper/gradle-wrapper.properties

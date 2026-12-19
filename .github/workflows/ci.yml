@@ -14,7 +14,7 @@ jobs:
     name: Check, Lint & Test
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -22,7 +22,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -64,7 +64,7 @@ jobs:
             libegl1 libgl1 libgl1-mesa-dri fonts-dejavu-core
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
@@ -80,7 +80,23 @@ jobs:
 
       - name: Upload screenshots and logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: e2e-artifacts
           path: target/e2e
+
+  # The phone app (android/): its unit tests and a release build, unsigned
+  # here — the signed APK is the release workflow's. Beside the checks above
+  # and never blocking them, so a desktop change is never held up by Gradle.
+  android:
+    name: Android app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/android-setup
+
+      - name: Unit tests and a release build
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest :app:assembleRelease

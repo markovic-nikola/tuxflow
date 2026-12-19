@@ -22,7 +22,7 @@ Built in Rust on [iced](https://iced.rs) with its own terminal widget (an [alacr
 - **Voice input for remote agents** — Optional microphone bridge so an agent running on a server records through this machine's mic over the same SSH connection (Settings → Tools → Agents). Off by default: turning it on puts a stand-in `arecord` in the host's `~/.local/bin`, which is what the agent ends up recording from
 - **Multi-project workspace** — Open multiple projects in one window with expandable sidebar sections, optional recently-used-first sorting, and a filter that narrows both projects and processes
 - **Remote projects (SSH)** — Open a project that lives on another machine: processes run on the host inside persistent tmux sessions, so dropped connections and app restarts just detach and reattach — dev servers keep running. Detected ports auto-tunnel to localhost, clipboard and image paste bridge both ways, files dropped on a terminal or pasted from a file manager upload to the host, and git, stack detection, and project icons all work over the same shared connection
-- **Agents on your phone** — Remote projects get a small terminal picker on the host, `tuxflow-agents`: ssh in from any phone client to see your agents, attach with one keypress, start or resume a stopped one, and hear any agent's bell. The desktop picks up what you started there. An Android app in [`android/`](android) speaks to the same picker and adds alerts, quick replies and image upload
+- **Agents on your phone** — Remote projects get a small terminal picker on the host, `tuxflow-agents`: ssh in from any phone client to see your agents, attach with one keypress, start or resume a stopped one, and hear any agent's bell. The desktop picks up what you started there. An Android app, attached to every release, speaks to the same picker and adds alerts, quick replies and image upload
 - **Schedule** — Keep dated tasks per project (a release on Monday, a certificate to renew next week) and see every project's on one agenda, grouped by day. A task can carry a few lines of notes. Each sidebar card shows its project's next due task, a task with a time raises a desktop reminder, and the file syncs between machines like the rest of the config. Agents can read and add their project's tasks over MCP
 - **SSH connections** — Connect to remote hosts from `~/.ssh/config`, managed like any other process
 - **Embedded terminals** — Alacritty-grade terminals with true color, mouse support, scrollback search and clickable URLs
@@ -194,12 +194,14 @@ command="if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/bash -lc \"$SSH_ORI
 command="~/.local/bin/tuxflow-agents --serve",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ecdsa-sha2-nistp256 AAAA... tuxflow-phone
 ```
 
-There is no published build yet. With JDK 21 and the Android SDK installed, build and install a debug build from the repository:
+Every [release](https://github.com/markovic-nikola/tuxflow/releases/latest) carries the app as `tuxflow-<version>-android.apk` (Android 8 or newer). Download it on the phone and open it to install; Android asks once to allow installs from your browser or file manager. Later releases install over it and keep its login key. To build it yourself instead, with JDK 21 and the Android SDK installed:
 
 ```bash
 cd android
 ./gradlew installDebug
 ```
+
+A debug build installs beside the release app as "TuxFlow dev", with a key of its own.
 
 The picker is installed on the host by the desktop app, so a new phone feature that needs one reaches a host with the TuxFlow release that ships it. The app checks what the host's picker offers and only shows what it supports.
 

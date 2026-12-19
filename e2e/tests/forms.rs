@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use tuxflow_e2e::sshd::Host;
-use tuxflow_e2e::{App, E2e, Mcp, wait_for, wait_until};
+use tuxflow_e2e::{App, E2e, Image, Mcp, wait_for, wait_until};
 
 const T: Duration = Duration::from_secs(20);
 
@@ -62,22 +62,28 @@ const PANE: (u32, u32, u32, u32) = (310, 0, 880, 760);
 /// are found on screen: CI's fonts space the items differently, and a
 /// fixed offset there landed on a neighbouring item.
 fn menu_above_red(app: &App, x: i16, y: i16, above: usize) {
-    let area = (x as u32, y as u32, 260, 440);
-    app.until_changed(area, "the context menu", || app.right_click(x, y));
-    let shot = app.capture();
     // The text column only: left of it sits the sidebar row under the
     // menu's corner, right of it that row's red stop button.
     let column = (x as u32 + 6, y as u32, 150, 440);
-    let (rx, ry) = shot
-        .find(column, [241, 76, 76], 40, 10)
-        .expect("the menu's red item");
+    let red = |shot: &Image| shot.find(column, [241, 76, 76], 40, 10);
+    // Wait for the menu ITSELF, right-clicking again if it never comes:
+    // on a slow runner the first click can land before the app takes it,
+    // and the card's hover buttons appearing is no sign of a menu.
+    let opened = (0..3).any(|_| {
+        app.right_click(x, y);
+        wait_for_quietly(Duration::from_secs(3), || red(&app.capture()).is_some())
+    });
+    assert!(opened, "no context menu at ({x}, {y})");
+    app.settle();
+    let shot = app.capture();
+    let (rx, ry) = red(&shot).expect("the menu's red item");
     let ry = ry as u32;
     let lines = shot.text_lines((column.0, column.1, column.2, ry + 12 - column.1), 120);
-    let red = lines
+    let red_line = lines
         .iter()
         .position(|&(top, bottom)| (top..=bottom).contains(&ry))
         .unwrap_or_else(|| panic!("no text line at the red item ({ry}): {lines:?}"));
-    let (top, bottom) = lines[red.checked_sub(above).expect("an item that far up")];
+    let (top, bottom) = lines[red_line.checked_sub(above).expect("an item that far up")];
     let iy = ((top + bottom) / 2) as i16;
     app.until_changed(PANE, "the form", || app.click(rx, iy));
 }

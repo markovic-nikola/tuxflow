@@ -30,6 +30,25 @@ pub enum Command {
     /// surfaces as `Action::HoldRepeat` instead of being written, and a
     /// Space release as `Action::HoldRelease`. Off by default.
     SetHoldRelay(bool),
+    /// Paste yield (patch 37): asked before Paste writes the clipboard's
+    /// text; `true` leaves the chord uncaptured for the embedder instead.
+    /// `None` (the default) always pastes the text.
+    SetPasteYield(Option<PasteYield>),
+}
+
+/// The embedder's "is this clipboard mine to paste?" (patch 37). A file
+/// copied in a file manager offers its local path as text too, and on a
+/// terminal whose shell is on another machine that path names nothing:
+/// the embedder uploads the file instead, which it can do only if the
+/// widget lets the chord through. The widget reads text alone, so the
+/// question is the embedder's.
+#[derive(Clone)]
+pub struct PasteYield(pub Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl std::fmt::Debug for PasteYield {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasteYield")
+    }
 }
 
 pub struct Terminal {
@@ -40,6 +59,7 @@ pub struct Terminal {
     pub(crate) cache: Cache,
     pub(crate) bindings: BindingsLayout,
     pub(crate) hold_relay: bool,
+    pub(crate) paste_yield: Option<PasteYield>,
     pub(crate) backend: backend::Backend,
     backend_event_rx: Arc<Mutex<UnboundedReceiver<(u64, AlacrittyEvent)>>>,
 }
@@ -87,6 +107,7 @@ impl Terminal {
             theme,
             bindings: BindingsLayout::default(),
             hold_relay: false,
+            paste_yield: None,
             cache: Cache::default(),
             backend,
             backend_event_rx: Arc::new(Mutex::new(backend_event_rx)),
@@ -175,6 +196,9 @@ impl Terminal {
             },
             Command::SetHoldRelay(on) => {
                 self.hold_relay = on;
+            },
+            Command::SetPasteYield(ask) => {
+                self.paste_yield = ask;
             },
             Command::ProxyToBackend(cmd) => {
                 // Snapshotting the viewport and clearing the canvas cache on

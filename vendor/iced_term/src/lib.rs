@@ -16,6 +16,6 @@ pub use alacritty_terminal::term::Osc52;
 pub use alacritty_terminal::term::TermMode;
 pub use backend::Command as BackendCommand;
 pub use backend::{LinkAction, MouseButton};
-pub use terminal::{Command, Event, Terminal};
+pub use terminal::{Command, Event, PasteYield, Terminal};
 pub use theme::{ColorPalette, Theme};
 pub use view::{FocusMark, FocusMarkStyle, TerminalView};

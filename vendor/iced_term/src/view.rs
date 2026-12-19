@@ -631,6 +631,11 @@ impl<'a> TerminalView<'a> {
                 // Writing it would capture the event; returning None lets
                 // the chord fall through to the embedder, whose
                 // image-paste bridge hangs off exactly that fall-through.
+                // The embedder may claim the paste outright (patch 37):
+                // a copied file whose text is a path on the wrong machine.
+                if self.term.paste_yield.as_ref().is_some_and(|ask| (ask.0)()) {
+                    return None;
+                }
                 match clipboard.read(ClipboardKind::Standard) {
                     Some(data) if !data.is_empty() => {
                         return Some(Command::Write(paste_content(

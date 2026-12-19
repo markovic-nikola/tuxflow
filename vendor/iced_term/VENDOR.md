@@ -517,3 +517,12 @@ marks something VTE gives TuxFlow that stock iced_term does not.
     bold cell was drawn at 0.7 alpha — a heading came out FAINTER than the
     body text around it (measured off a screenshot: bold `#BBBAB7` beside
     body `#DEDCD1`). The test is `contains(DIM)`.
+37. **Paste yield** (`terminal::Command::SetPasteYield`, `PasteYield`, the
+    Paste arm in `view.rs`). An embedder-supplied question asked before
+    Paste writes the clipboard's text: `true` returns no command, so the
+    chord falls through uncaptured exactly as an image-only clipboard's
+    does. A file copied in Nemo or Nautilus also offers its local path as
+    text, and on a terminal whose shell runs on another machine that path
+    names nothing; the widget reads text alone and cannot see the file
+    list, so TuxFlow answers (arboard's `file_list`) and uploads the file.
+    Unset by default, which pastes as upstream does.

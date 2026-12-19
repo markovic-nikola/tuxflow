@@ -84,7 +84,7 @@
         <dt>Ports come to localhost</dt>
         <dd>TuxFlow asks the host what a run is listening on and forwards every port, so the browser button opens the remote app.</dd>
         <dt>Clipboard and files cross over</dt>
-        <dd>Select text in a remote terminal and it is on your clipboard. Paste a screenshot or drop a file and it uploads to the host, with the path typed for you.</dd>
+        <dd>Select text in a remote terminal and it is on your clipboard. Paste a screenshot, or drop or paste a copied file, and it uploads to the host with the path typed for you.</dd>
         <dt>Your microphone, their agent</dt>
         <dd>Hold to talk to an agent running on the server. The recording comes from this machine over the same SSH connection.</dd>
         <dt>Editor and git follow</dt>
@@ -104,8 +104,12 @@
       <dd>A desktop notification and a sound per agent when one finishes and waits for you. Nothing fires for the terminal you are looking at.</dd>
       <dt>Write without lag</dt>
       <dd>A message box under the terminal takes your prompt locally and sends it on <kbd>Enter</kbd>. Pasted images go along as attachments.</dd>
+      <dt>See how much is left</dt>
+      <dd>A ring in the header shows the Claude Code or Codex limit you are closest to, with every account's 5-hour and weekly windows a click away.</dd>
+      <dt>Answer from your phone</dt>
+      <dd>On a server, <code>tuxflow-agents</code> lists your agents for any SSH client, and an Android app in the repository adds alerts, quick replies and photo upload.</dd>
       <dt>Let the agent read your logs</dt>
-      <dd>An MCP server lets agents list processes, read their output, and start, stop or restart them.</dd>
+      <dd>An MCP server lets agents list processes, read their output, and start, stop or restart them. They can also keep the project's schedule, put text on your clipboard and hand you files, even from a server.</dd>
     </dl>
     <div class="code" data-copy>
       <pre><code>claude mcp add --scope user tuxflow -- tuxflow-mcp</code></pre>
@@ -142,7 +146,7 @@
       </div>
       <div>
         <dt>A proper terminal</dt>
-        <dd>True colour, mouse support, scrollback search, clickable URLs and 46 colour schemes.</dd>
+        <dd>True colour, mouse support, scrollback search, clickable URLs and 49 colour schemes.</dd>
       </div>
       <div>
         <dt>SSH connections</dt>
@@ -159,6 +163,14 @@
       <div>
         <dt>Everything from the keyboard</dt>
         <dd>The command palette reaches every action, process and project.</dd>
+      </div>
+      <div>
+        <dt>A schedule per project</dt>
+        <dd>Dated tasks on one agenda, the next one on each project's card, and a reminder when a task's time comes.</dd>
+      </div>
+      <div>
+        <dt>Picks up conversations</dt>
+        <dd>Resume an agent's last conversation, or pick an earlier one, from its menu.</dd>
       </div>
       <div>
         <dt>Updates itself</dt>

@@ -15,13 +15,14 @@ Built in Rust on [iced](https://iced.rs) with its own terminal widget (an [alacr
 ## Features
 
 - **Process management** — Start, stop, restart dev servers and background tasks from one place
-- **AI agent support** — Run Claude Code, Codex, Gemini CLI, OpenCode, and other AI agents side-by-side
+- **AI agent support** — Run Claude Code, Codex, Gemini CLI, OpenCode, and other AI agents side-by-side, and resume an agent's earlier conversation from its menu (Resume Session, Session History)
+- **Agent usage limits** — A ring in the header shows how close you are to the tightest Claude Code or Codex subscription limit, and its card lists every account's 5-hour and weekly windows. It reads what the CLIs already leave on disk; nothing asks a provider
 - **Agent idle notifications** — Get notified when an agent finishes its turn (terminal BEL + optional silence fallback), with per-agent sound overrides
 - **Message composer** — Write to an agent in a local box under the terminal (Enter sends, Shift+Enter adds a line) instead of typing into the PTY — no per-keystroke round trip when the agent runs on a remote host. Pasted images attach as chips and are delivered to the agent on send
 - **Voice input for remote agents** — Optional microphone bridge so an agent running on a server records through this machine's mic over the same SSH connection (Settings → Tools → Agents). Off by default: turning it on puts a stand-in `arecord` in the host's `~/.local/bin`, which is what the agent ends up recording from
 - **Multi-project workspace** — Open multiple projects in one window with expandable sidebar sections, optional recently-used-first sorting, and a filter that narrows both projects and processes
-- **Remote projects (SSH)** — Open a project that lives on another machine: processes run on the host inside persistent tmux sessions, so dropped connections and app restarts just detach and reattach — dev servers keep running. Detected ports auto-tunnel to localhost, clipboard and image paste bridge both ways, and git, stack detection, and project icons all work over the same shared connection
-- **Agents on your phone** — Remote projects get a small terminal picker on the host, `tuxflow-agents`: ssh in from any phone client to see your agents, attach with one keypress, start a stopped one, and hear any agent's bell. The desktop picks up what you started there
+- **Remote projects (SSH)** — Open a project that lives on another machine: processes run on the host inside persistent tmux sessions, so dropped connections and app restarts just detach and reattach — dev servers keep running. Detected ports auto-tunnel to localhost, clipboard and image paste bridge both ways, files dropped on a terminal or pasted from a file manager upload to the host, and git, stack detection, and project icons all work over the same shared connection
+- **Agents on your phone** — Remote projects get a small terminal picker on the host, `tuxflow-agents`: ssh in from any phone client to see your agents, attach with one keypress, start or resume a stopped one, and hear any agent's bell. The desktop picks up what you started there. An Android app in [`android/`](android) speaks to the same picker and adds alerts, quick replies and image upload
 - **Schedule** — Keep dated tasks per project (a release on Monday, a certificate to renew next week) and see every project's on one agenda, grouped by day. A task can carry a few lines of notes. Each sidebar card shows its project's next due task, a task with a time raises a desktop reminder, and the file syncs between machines like the rest of the config. Agents can read and add their project's tasks over MCP
 - **SSH connections** — Connect to remote hosts from `~/.ssh/config`, managed like any other process
 - **Embedded terminals** — Alacritty-grade terminals with true color, mouse support, scrollback search and clickable URLs
@@ -168,7 +169,7 @@ ssh your-host -t '~/.local/bin/tuxflow-agents'
 ```
 
 - **One keypress** attaches to an agent's session; detach (`Ctrl+b d`) to come back to the list
-- **`n`** starts a stopped agent, in the same session the desktop's ▶ would use — the desktop shows it running within a few seconds
+- **`n`** starts a stopped agent, in the same session the desktop's ▶ would use — the desktop shows it running within a few seconds. For agents that can resume (Claude Code, Codex, OpenCode) it asks first whether to start fresh or continue the last conversation; Claude Code and Codex can also pick an earlier one
 - **Bells from every agent** reach the phone, not only the one you're attached to, so you hear when any of them finishes (set up the bell as in [Agent notifications](#agent-notifications))
 - **Only agents** are listed — dev servers and terminals stay on the desktop
 
@@ -179,6 +180,28 @@ To land in the picker on every login from the phone, give the phone its own SSH 
 ```
 command="if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/bash -lc \"$SSH_ORIGINAL_COMMAND\"; fi; ~/.local/bin/tuxflow-agents; exec /bin/bash -l" ssh-ed25519 AAAA... phone
 ```
+
+### The Android app
+
+`android/` holds a phone app built on the same picker, for one host at a time. It lists that host's agents in the desktop sidebar's order, with each project's icon, and shows which are working and which rang:
+
+- **Terminal** — Opens an agent's tmux session in a full terminal, with the phone's own keyboard (voice typing included) and a row of extra keys: Esc, Ctrl, Tab, Alt, `/`, Enter and a cursor pad (hold, drag toward an arrow, lift). The row is configurable in Settings
+- **Alerts** — While the app is open, an agent whose bell goes unanswered raises a notification showing the end of its screen. Reply from the notification, or tap one of the two choices when the agent is asking a numbered question
+- **Images** — Attach a photo from the key row, the keyboard or Android's Share menu. It is shrunk and stripped of its location data, uploaded to the host and its path handed to the agent, as a file dropped on the desktop would be
+- **Login** — The app makes its own key in the Android Keystore, where it never leaves the phone, and trusts the host key on first connection. It shows the `authorized_keys` line to add on the host, which limits the key to the picker: no shell, no forwarding
+
+```
+command="~/.local/bin/tuxflow-agents --serve",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ecdsa-sha2-nistp256 AAAA... tuxflow-phone
+```
+
+There is no published build yet. With JDK 21 and the Android SDK installed, build and install a debug build from the repository:
+
+```bash
+cd android
+./gradlew installDebug
+```
+
+The picker is installed on the host by the desktop app, so a new phone feature that needs one reaches a host with the TuxFlow release that ships it. The app checks what the host's picker offers and only shows what it supports.
 
 ## Keyboard Shortcuts
 
@@ -216,6 +239,7 @@ TuxFlow exposes an MCP server per open project over a Unix socket at `$XDG_RUNTI
 - Read a process's recent terminal output (`get_process_logs`)
 - Start, stop, and restart the project's defined processes
 - Read the project's scheduled tasks, add one when you ask to be reminded of something, and tick one off (`list_tasks`, `add_task`, `complete_task`)
+- Put text on your clipboard and hand you a file (`copy_to_clipboard`, `send_file`). Both act on the machine you sit at, even when the agent runs on a server: a remote file is copied into `~/Downloads` without overwriting anything there
 
 Every process TuxFlow spawns carries `TUXFLOW_MCP_SOCKET` in its environment, so an agent started from a TuxFlow terminal resolves its own project with no arguments. To connect from Claude Code, add to your MCP config:
 

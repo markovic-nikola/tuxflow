@@ -2278,8 +2278,9 @@ impl App {
             mcp_socket.as_deref(),
             usage_line,
         );
-        let remote_agent = project.location.host().is_some()
-            && project.entries[index].config.category == ProcessCategory::Agent;
+        let remote = project.location.host().is_some();
+        let remote_agent =
+            remote && project.entries[index].config.category == ProcessCategory::Agent;
         // Beyond GTK: re-ensure the mic bridge on every remote run. The
         // forward is its own ssh connection, so the outage that has this
         // process reconnecting killed the bridge too — and nothing else
@@ -2327,6 +2328,16 @@ impl App {
                         // and the release surface as actions and the hold is
                         // relayed on the host (fork patch 22, `hold_repeat`).
                         term.handle(iced_term::Command::SetHoldRelay(true));
+                    }
+                    if remote {
+                        // A file copied in a file manager also offers its
+                        // LOCAL path as text, which names nothing on the
+                        // host: the widget lets such a paste through to
+                        // paste_image, which uploads the file as a drop
+                        // would (fork patch 37).
+                        term.handle(iced_term::Command::SetPasteYield(Some(
+                            iced_term::PasteYield(std::sync::Arc::new(clipboard_has_files)),
+                        )));
                     }
                     let widget = term.widget_id().clone();
                     entry.terminal = Some(term);
@@ -5356,9 +5367,7 @@ impl App {
                     // No image: files copied in a file manager travel the
                     // same road a dropped one does.
                     Err(e) => {
-                        let files = clipboard
-                            .get()
-                            .file_list()
+                        let files = clipboard_file_list(&mut clipboard)
                             .map_err(|_| format!("no image on clipboard: {e}"))?;
                         return typed_file_paths(host.as_deref(), &files);
                     }
@@ -7174,9 +7183,10 @@ impl App {
                     // chord (`AppAction::Paste` above): plain Ctrl+V on a
                     // remote AGENT terminal, where start() rebinds it to
                     // the widget's Paste. Reaching here means the widget
-                    // found no text to paste — the clipboard holds an image
-                    // (or nothing); the guard keeps a stray unfocused chord
-                    // from typing into a terminal it was never aimed at.
+                    // found no text to paste — the clipboard holds an image,
+                    // copied files (fork patch 37) or nothing; the guard
+                    // keeps a stray unfocused chord from typing into a
+                    // terminal it was never aimed at.
                     iced::keyboard::Key::Character(c)
                         if c.eq_ignore_ascii_case("v")
                             && modifiers.control()
@@ -11768,6 +11778,38 @@ fn view_toast(toast: &Toast) -> Element<'_, Event> {
 /// The bytes to type for `files`: each path as the machine running the
 /// terminal sees it — uploaded first when that machine is `host`.
 /// Blocking — call from a worker.
+/// Does the clipboard hold files copied in a file manager? Asked by a
+/// remote terminal's Paste (fork patch 37) on the UI thread: one selection
+/// round trip, and only when the paste chord is pressed.
+fn clipboard_has_files() -> bool {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard_file_list(&mut clipboard))
+        .is_ok_and(|files| !files.is_empty())
+}
+
+/// The files a file manager copied. A `text/uri-list` ends its lines in
+/// CRLF (RFC 2483, and GTK writes it so), and arboard splits on `\n`
+/// alone, so every path came back ending in a carriage return — a name
+/// no file has, and the upload failed.
+fn clipboard_file_list(
+    clipboard: &mut arboard::Clipboard,
+) -> Result<Vec<std::path::PathBuf>, arboard::Error> {
+    Ok(clipboard
+        .get()
+        .file_list()?
+        .into_iter()
+        .map(without_cr)
+        .collect())
+}
+
+fn without_cr(path: std::path::PathBuf) -> std::path::PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    match path.as_os_str().as_bytes().strip_suffix(b"\r") {
+        Some(bytes) => std::ffi::OsString::from_vec(bytes.to_vec()).into(),
+        None => path,
+    }
+}
+
 fn typed_file_paths(host: Option<&str>, files: &[std::path::PathBuf]) -> Result<Vec<u8>, String> {
     let mut typed = String::new();
     for (i, file) in files.iter().enumerate() {
@@ -12442,6 +12484,19 @@ fn file_watch_subscription(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copied_file_paths_lose_the_uri_lists_carriage_return() {
+        use std::path::PathBuf;
+        assert_eq!(
+            without_cr(PathBuf::from("/tmp/a b.png\r")),
+            PathBuf::from("/tmp/a b.png")
+        );
+        assert_eq!(
+            without_cr(PathBuf::from("/tmp/plain")),
+            PathBuf::from("/tmp/plain")
+        );
+    }
+
     #[test]
     fn file_uris_from_the_launcher_become_paths() {
         assert_eq!(

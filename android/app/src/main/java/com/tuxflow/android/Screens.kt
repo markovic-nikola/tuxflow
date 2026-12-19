@@ -335,6 +335,8 @@ private fun AgentsScreen(model: AppModel) {
         model.sharing?.let { ShareBanner(it.count, list?.has("upload") ?: true) { model.cancelShare() } }
         BackHandler(enabled = model.sharing != null) { model.cancelShare() }
         model.problem?.let { OfflineBanner(it) { model.refresh() } }
+        model.update?.takeIf { it.version != model.updateSkipped || model.updateState != UpdateState.Idle }
+            ?.let { UpdateBanner(model, it) }
         when {
             list == null && model.problem == null -> CenterNote("Connecting…")
             list == null -> {}
@@ -589,6 +591,44 @@ private fun StartOption(glyph: String, label: String, hint: String, onClick: () 
 }
 
 // ---- Terminal --------------------------------------------------------------
+
+/** A newer release: install it, or not now; then how the install goes. */
+@Composable
+private fun UpdateBanner(model: AppModel, release: Release) {
+    Row(
+        Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp).fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp)).background(Tf.Remote.copy(alpha = 0.12f))
+            .border(1.dp, Tf.Remote.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+            .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val state = model.updateState
+        Text(
+            when (state) {
+                UpdateState.Idle -> "TuxFlow ${release.version} is ready to install."
+                is UpdateState.Downloading -> "Downloading TuxFlow ${release.version}… ${state.percent} %"
+                UpdateState.Installing -> "Confirm the update in Android's dialog."
+                is UpdateState.Failed -> state.why
+            },
+            color = Tf.Text,
+            fontSize = 13.5.sp,
+            modifier = Modifier.weight(1f),
+        )
+        when (state) {
+            UpdateState.Idle -> {
+                Spacer(Modifier.width(8.dp))
+                Pill("Later") { model.skipUpdate() }
+                Spacer(Modifier.width(6.dp))
+                Pill("Update") { model.installUpdate() }
+            }
+            is UpdateState.Failed -> {
+                Spacer(Modifier.width(8.dp))
+                Pill("Update") { model.installUpdate() }
+            }
+            else -> {}
+        }
+    }
+}
 
 /** Over the list while images shared from another app wait for an agent. */
 @Composable

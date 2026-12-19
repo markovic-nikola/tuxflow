@@ -160,8 +160,22 @@ private fun IndexPage(model: AppModel) {
             }
         }
         item {
-            val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-            Text("TuxFlow $version", color = Tf.Dim, fontSize = 12.sp, modifier = Modifier.padding(vertical = 24.dp, horizontal = 4.dp))
+            // The version, and the update check behind it: a newer release
+            // installs from here too, the banner's Later notwithstanding.
+            val update = model.update
+            val (line, action) = when {
+                update != null -> "TuxFlow ${model.version} · ${update.version} available, tap to install" to model::installUpdate
+                model.updateChecking -> "TuxFlow ${model.version} · checking for updates…" to null
+                else -> "TuxFlow ${model.version} · up to date, tap to check" to { model.checkForUpdate(force = true) }
+            }
+            Text(
+                line,
+                color = if (update != null) Tf.Remote else Tf.Dim,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(vertical = 14.dp).fillMaxWidth()
+                    .then(if (action != null) Modifier.clickable(role = Role.Button) { action() } else Modifier)
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
+            )
         }
     }
 }

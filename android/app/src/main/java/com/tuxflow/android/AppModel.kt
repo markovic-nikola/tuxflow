@@ -1,6 +1,7 @@
 package com.tuxflow.android
 
 import android.app.Application
+import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
@@ -103,6 +104,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun openSettings() {
         settingsPage = null
         settingsOpen = true
+        checkForUpdate()
     }
 
     /** Back from a sub-page lands on the index; back from the index closes Settings. */
@@ -122,6 +124,63 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     init {
         applyTheme(theme)
+    }
+
+    // ---- Updates (Updates.kt) ----
+
+    private val updatePrefs = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
+
+    /** The running version, as the release tags name it. */
+    val version: String = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "0"
+
+    /** A debug build ("TuxFlow dev") is a different app; the release APK is not its update. */
+    private val updatable = !app.packageName.endsWith(".debug")
+
+    /** A newer release carrying an APK, or null. */
+    var update by mutableStateOf<Release?>(remembered())
+        private set
+    var updateChecking by mutableStateOf(false)
+        private set
+    /** The release whose banner the user dismissed; Settings still offers it. */
+    var updateSkipped by mutableStateOf(updatePrefs.getString("skipped", null))
+        private set
+    val updateState: UpdateState get() = Updates.state
+
+    init {
+        // After the properties above: an init block runs where it stands.
+        checkForUpdate()
+    }
+
+    /** The last answer, read again on launch, so a check every start costs nothing. */
+    private fun remembered(): Release? =
+        updatePrefs.getString("answer", null)?.let(Updates::parse)?.takeIf { updatable && Updates.newer(it.version, version) }
+
+    /** Ask GitHub, at most every [Updates.CHECK_EVERY_MS] unless [force]d (Settings). */
+    fun checkForUpdate(force: Boolean = false) {
+        if (!updatable || updateChecking) return
+        val last = updatePrefs.getLong("checked", 0L)
+        if (!force && System.currentTimeMillis() - last < Updates.CHECK_EVERY_MS) return
+        updateChecking = true
+        viewModelScope.launch {
+            val answer = Updates.latestAnswer()
+            if (answer != null) {
+                updatePrefs.edit().putLong("checked", System.currentTimeMillis()).putString("answer", answer).apply()
+                update = remembered()
+            }
+            updateChecking = false
+        }
+    }
+
+    fun installUpdate() {
+        val r = update ?: return
+        if (Updates.state is UpdateState.Downloading || Updates.state == UpdateState.Installing) return
+        viewModelScope.launch { Updates.install(getApplication(), r) }
+    }
+
+    fun skipUpdate() {
+        val v = update?.version ?: return
+        updatePrefs.edit().putString("skipped", v).apply()
+        updateSkipped = v
     }
 
     fun saveServer(host: String, user: String, port: Int) {

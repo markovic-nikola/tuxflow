@@ -124,6 +124,7 @@ pub struct DragArea<'a, Message> {
     on_over: Option<Box<dyn Fn(Over) -> Message + 'a>>,
     on_track: Option<Box<dyn Fn(Option<Edges>) -> Message + 'a>>,
     on_escape: Option<Box<dyn Fn() -> Message + 'a>>,
+    on_right_press: Option<Box<dyn Fn(Point) -> Message + 'a>>,
 }
 
 /// The pointer and bounds at the last look. A scroll moves the content
@@ -144,6 +145,7 @@ impl<'a, Message> DragArea<'a, Message> {
             on_over: None,
             on_track: None,
             on_escape: None,
+            on_right_press: None,
         }
     }
 
@@ -183,6 +185,15 @@ impl<'a, Message> DragArea<'a, Message> {
         self
     }
 
+    /// A right press anywhere on the content, with where the pointer is
+    /// (in the content's coordinates: the window's, at the root). Peeked
+    /// before the content sees it, so what the content publishes for the
+    /// same press arrives after.
+    pub fn on_right_press(mut self, f: impl Fn(Point) -> Message + 'a) -> Self {
+        self.on_right_press = Some(Box::new(f));
+        self
+    }
+
     fn sense(
         &self,
         tree: &mut Tree,
@@ -202,6 +213,13 @@ impl<'a, Message> DragArea<'a, Message> {
                         offset: Vector::new(p.x, p.y),
                         size: bounds.size(),
                     }));
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                if let Some(on_right_press) = &self.on_right_press
+                    && let Some(p) = cursor.position()
+                {
+                    shell.publish(on_right_press(p));
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) => {

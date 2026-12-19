@@ -8292,7 +8292,15 @@ impl App {
         // sidebar scrolled it to the first card. A one-child Stack lays out
         // identically and costs nothing, and it keeps the base at
         // `children[0]` whether or not a layer sits above it.
-        iced::widget::Stack::with_children(layers).into()
+        // Where a context menu opens: `self.cursor` follows CursorMoved
+        // through a subscription, which hears nothing sent before it was
+        // running, so a window that came up under a still pointer opened
+        // its first right-click menu at (0, 0). iced's own pointer, read
+        // here at the press, is always current. Reported before the row's
+        // OpenContextMenu for the same press.
+        dnd::DragArea::new(iced::widget::Stack::with_children(layers))
+            .on_right_press(Event::CursorMoved)
+            .into()
     }
 
     /// Machines whose agents leave usage behind (`None` = this one): any

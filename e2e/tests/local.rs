@@ -8,6 +8,12 @@ use tuxflow_e2e::{E2e, Mcp, wait_for, wait_until};
 
 const T: Duration = Duration::from_secs(20);
 
+/// The status bar's band, right of the sidebar (window 1200x800 at 0,0).
+const STATUS_BAR: (u32, u32, u32, u32) = (300, 772, 900, 26);
+/// `pal().git_added` in the dark scheme: the changes chip's `+N`, the
+/// sync chip's `↑N`.
+const GIT_ADDED: [u8; 3] = [115, 201, 145];
+
 fn status(mcp: &mut Mcp, process: &str) -> String {
     mcp.status(process).map(|s| s.status).unwrap_or_default()
 }
@@ -223,4 +229,191 @@ fn a_second_launch_hands_its_project_to_the_running_window() {
     let saved = std::fs::read_to_string(e.config.join("tuxflow/projects.toml")).unwrap();
     assert!(saved.contains(two.to_str().unwrap()), "{saved}");
     app.shot("two-projects");
+}
+
+/// A bare origin and a clone of it holding one pushed commit (a README
+/// and the project's tuxflow.toml).
+fn git_project(e: &E2e) -> (std::path::PathBuf, std::path::PathBuf) {
+    let origin = e.path("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    e.git(&origin, &["init", "-q", "--bare"]);
+    let work = e.project(
+        "gitproj",
+        "[project]\nname = \"gitproj\"\n\n[[process]]\nname = \"a\"\ncommand = \"true\"\n",
+    );
+    std::fs::write(work.join("README"), "one\ntwo\nthree\n").unwrap();
+    e.git(&work, &["init", "-q"]);
+    e.git(&work, &["add", "."]);
+    e.git(&work, &["commit", "-qm", "first"]);
+    e.git(
+        &work,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    e.git(&work, &["push", "-qu", "origin", "main"]);
+    (origin, work)
+}
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn a_watched_file_restarts_its_process() {
+    let e = E2e::new("watcher");
+    let r = e.root.display();
+    let watched = e.script(
+        "watched.sh",
+        &format!(
+            "n=$(( $(cat {r}/watched.count 2>/dev/null || echo 0) + 1 ))\n\
+             echo $n > {r}/watched.count\n\
+             echo \"watched run $n\"\n\
+             exec sleep 100000"
+        ),
+    );
+    let dir = e.project(
+        "watch",
+        &format!(
+            "[project]\nname = \"watch\"\n\n[[process]]\nname = \"watched\"\n\
+             command = \"{}\"\nstart_with_project = true\n\
+             restart_when_changed = [\"src/*.txt\"]\n",
+            watched.display()
+        ),
+    );
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let app = e.launch(&[dir.to_str().unwrap()]);
+    let mut mcp = app.mcp("watch");
+    wait_status(&mut mcp, "watched", "Running");
+    wait_until("first run", T, || e.read("watched.count").trim() == "1");
+
+    // Files the patterns do not name change nothing. A negative needs a
+    // window: three debounce periods.
+    std::fs::write(dir.join("notes.txt"), "x").unwrap();
+    std::fs::write(dir.join("src/notes.log"), "x").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        e.read("watched.count").trim(),
+        "1",
+        "restarted for a file it does not watch"
+    );
+
+    std::fs::write(dir.join("src/notes.txt"), "x").unwrap();
+    wait_until("a restart for src/notes.txt", T, || {
+        e.read("watched.count").trim() == "2"
+    });
+    wait_status(&mut mcp, "watched", "Running");
+    wait_until("both runs in one terminal", T, || {
+        let logs = mcp.logs("watched");
+        logs.contains("watched run 1") && logs.contains("watched run 2")
+    });
+}
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn a_settings_change_applies_live_and_persists() {
+    let e = E2e::new("settings");
+    let dir = e.project(
+        "set",
+        "[project]\nname = \"set\"\n\n[[process]]\nname = \"a\"\ncommand = \"true\"\n",
+    );
+    let sidebar_luma = |img: &tuxflow_e2e::Image| img.luma(20, 400, 260, 300);
+    let mut app = e.launch(&[dir.to_str().unwrap()]);
+    app.mcp("set");
+    let dark = sidebar_luma(&app.shot("dark"));
+    assert!(dark < 60.0, "sidebar should start dark, luma {dark}");
+
+    // Settings → Appearance → Color Scheme → Light.
+    app.chord("Ctrl+,");
+    app.shot("settings");
+    app.click(983, 113);
+    app.shot("scheme-list");
+    app.click(980, 185);
+    wait_until("the sidebar to turn light", T, || {
+        sidebar_luma(&app.e.x.capture()) > 180.0
+    });
+    app.shot("light");
+
+    // Saved at once, merged into what the file already held.
+    let settings = std::fs::read_to_string(e.config.join("tuxflow/settings.toml")).unwrap();
+    assert!(settings.contains("theme = \"light\""), "{settings}");
+    assert!(settings.contains("sound_enabled = false"), "{settings}");
+
+    // And the next launch starts from it.
+    assert!(app.close().success());
+    drop(app);
+    let app = e.launch(&[]);
+    wait_until("a light sidebar after relaunch", T, || {
+        sidebar_luma(&app.e.x.capture()) > 180.0
+    });
+}
+
+/// `pal().git_behind` in the dark scheme: the sync chip's `↓N`.
+const GIT_BEHIND: [u8; 3] = [210, 153, 34];
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn git_changes_commit_and_the_sync_chip_pull_and_push() {
+    let e = E2e::new("git");
+    let (origin, work) = git_project(&e);
+    // A teammate pushes a file of their own; here, a local edit waits.
+    let mate = e.path("mate");
+    e.git(
+        &e.root,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            mate.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(mate.join("TEAM"), "theirs\n").unwrap();
+    e.git(&mate, &["add", "TEAM"]);
+    e.git(&mate, &["commit", "-qm", "teammate"]);
+    e.git(&mate, &["push", "-q"]);
+    std::fs::write(work.join("README"), "one\ntwo changed\nthree\n").unwrap();
+
+    let app = e.launch(&[work.to_str().unwrap()]);
+    app.mcp("gitproj");
+
+    // The launch fetch finds the teammate's commit: the chip shows ↓1.
+    // Clicking it pulls (fast-forward, the local edit untouched).
+    let behind = wait_for("the sync chip's ↓1", T, || {
+        app.e.x.capture().find(STATUS_BAR, GIT_BEHIND, 30, 4)
+    });
+    app.shot("behind");
+    app.click(behind.0 - 6, behind.1);
+    let theirs = e.git(&origin, &["rev-parse", "main"]);
+    wait_until("the pull", T, || {
+        e.git(&work, &["rev-parse", "HEAD"]) == theirs
+    });
+    assert!(work.join("TEAM").exists());
+    assert_eq!(
+        e.git(&work, &["status", "--porcelain"]),
+        "M README",
+        "the local edit survives the pull"
+    );
+
+    // The changes chip opens Git Changes; Ctrl+Enter in the message
+    // commits.
+    let changes = wait_for("the changes chip", T, || {
+        app.e.x.capture().find(STATUS_BAR, GIT_ADDED, 30, 4)
+    });
+    app.click(changes.0, changes.1);
+    app.shot("git-view");
+    app.click(750, 677);
+    app.type_text("e2e commit");
+    app.chord("Ctrl+Return");
+    wait_until("the commit", T, || {
+        e.git(&work, &["log", "-1", "--format=%s"]) == "e2e commit"
+    });
+    assert_eq!(e.git(&work, &["status", "--porcelain"]), "");
+
+    // Now the chip shows ↑1 (the only green left in the bar); clicking
+    // it pushes.
+    let ahead = wait_for("the sync chip's ↑1", T, || {
+        app.e.x.capture().find(STATUS_BAR, GIT_ADDED, 30, 4)
+    });
+    app.shot("ahead");
+    app.click(ahead.0 - 6, ahead.1);
+    let ours = e.git(&work, &["rev-parse", "HEAD"]);
+    wait_until("the push", T, || {
+        e.git(&origin, &["rev-parse", "main"]) == ours
+    });
+    app.shot("synced");
 }

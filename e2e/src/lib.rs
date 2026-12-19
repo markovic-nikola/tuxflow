@@ -157,6 +157,13 @@ impl E2e {
         // Ubuntu's bash.bashrc greets a sudo-group user with a hint on
         // every login shell, i.e. at the top of every fixture's terminal.
         write(&home.join(".hushlogin"), "");
+        // Commits made in the app (Git Changes) need an identity; the
+        // sandbox HOME is the only one the app's git sees.
+        write(
+            &home.join(".gitconfig"),
+            "[user]\n\tname = E2E\n\temail = e2e@example.invalid\n\
+             [init]\n\tdefaultBranch = main\n",
+        );
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
         let artifacts = workspace().join("target/e2e").join(name);
@@ -224,6 +231,27 @@ impl E2e {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    /// Runs git as the app would (the sandbox HOME's config, nothing
+    /// system-wide) and returns its trimmed stdout; panics on failure.
+    pub fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", &self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("GIT_DIR")
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?} in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     /// A path in the sandbox root (fixture output and the like).

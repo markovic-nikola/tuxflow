@@ -331,6 +331,30 @@ impl Image {
         [self.rgb[i], self.rgb[i + 1], self.rgb[i + 2]]
     }
 
+    /// Centre of the pixels within `tol` (per channel) of `rgb` inside a
+    /// rectangle, when there are at least `min` of them. Finds a chip by
+    /// its semantic colour wherever the fonts put it.
+    pub fn find(
+        &self,
+        (x, y, w, h): (u32, u32, u32, u32),
+        rgb: [u8; 3],
+        tol: u8,
+        min: usize,
+    ) -> Option<(i16, i16)> {
+        let (mut sx, mut sy, mut n) = (0u64, 0u64, 0usize);
+        for yy in y..(y + h).min(self.height) {
+            for xx in x..(x + w).min(self.width) {
+                let p = self.pixel(xx, yy);
+                if (0..3).all(|i| p[i].abs_diff(rgb[i]) <= tol) {
+                    sx += xx as u64;
+                    sy += yy as u64;
+                    n += 1;
+                }
+            }
+        }
+        (n >= min).then(|| ((sx / n as u64) as i16, (sy / n as u64) as i16))
+    }
+
     /// Mean luminance (0–255) of a rectangle.
     pub fn luma(&self, x: u32, y: u32, w: u32, h: u32) -> f64 {
         let mut sum = 0.0;

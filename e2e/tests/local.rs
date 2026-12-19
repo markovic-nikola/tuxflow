@@ -101,7 +101,9 @@ fn lifecycle_start_stop_restart_crash() {
             .filter(|s| s.status == "Running" && s.restart_count >= 1)
     });
     assert_eq!(flaky.restart_count, 1);
-    assert_eq!(e.read("flaky.count").trim(), "2");
+    wait_until("flaky's second run", T, || {
+        e.read("flaky.count").trim() == "2"
+    });
     wait_status(&mut mcp, "dier", "Crashed");
     assert_eq!(status(&mut mcp, "ticker"), "Stopped");
     wait_until("both flaky runs in its terminal", T, || {

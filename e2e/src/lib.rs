@@ -23,6 +23,7 @@
 //! test) land in `target/e2e/<test>/`.
 
 pub mod mcp;
+pub mod sshd;
 pub mod x11;
 
 use std::path::{Path, PathBuf};
@@ -133,6 +134,7 @@ pub struct E2e {
     pub x: Display,
     guard: (Option<PathBuf>, Option<Vec<u8>>),
     launches: AtomicU32,
+    started: SystemTime,
 }
 
 impl E2e {
@@ -205,6 +207,7 @@ impl E2e {
             x: Display::start(),
             guard,
             launches: AtomicU32::new(0),
+            started: SystemTime::now(),
         }
     }
 
@@ -392,11 +395,16 @@ impl E2e {
         }
     }
 
-    /// SIGKILL every process carrying this sandbox's marker: what the app
-    /// spawned, and what those spawned (sshd sessions get it from
-    /// `SetEnv`). Never matches anything outside the sandbox.
+    /// SIGKILL every process of this sandbox: those carrying its marker
+    /// (what the app spawned, and what those spawned; sshd sessions get
+    /// it from `SetEnv`), and those whose command line names its root —
+    /// ssh's ControlMaster retitles itself over its environment, but its
+    /// title is the ControlPath under the sandbox's runtime dir. Neither
+    /// can match anything outside the sandbox.
     pub fn sweep(&self) {
         let marker = format!("TUXFLOW_E2E_SANDBOX={}\0", self.root.display());
+        let root = format!("{}/", self.root.display());
+        let has = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
         let me = std::process::id();
         let mut pids = Vec::new();
         for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -410,9 +418,9 @@ impl E2e {
             if pid == me {
                 continue;
             }
-            if let Ok(env) = std::fs::read(entry.path().join("environ"))
-                && env.windows(marker.len()).any(|w| w == marker.as_bytes())
-            {
+            let env = std::fs::read(entry.path().join("environ")).unwrap_or_default();
+            let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+            if has(&env, marker.as_bytes()) || has(&cmdline, root.as_bytes()) {
                 pids.push(pid.to_string());
             }
         }
@@ -422,6 +430,31 @@ impl E2e {
                 .args(&pids)
                 .stderr(Stdio::null())
                 .status();
+        }
+        self.remove_remote_pidfiles();
+    }
+
+    /// The remote wrap keeps a pidfile in the host's /tmp and removes it
+    /// when its run ends — not when the sweep kills it. The host here is
+    /// this machine, so take back what this test left: written since it
+    /// started, naming a process that is gone (a parallel test's live
+    /// runs keep theirs).
+    fn remove_remote_pidfiles(&self) {
+        for entry in std::fs::read_dir("/tmp").into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !(name.starts_with(".tuxflow-") && name.ends_with(".pid")) {
+                continue;
+            }
+            let fresh = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t >= self.started);
+            let pid = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let gone =
+                !Path::new(&format!("/proc/{}", pid.trim())).exists() || pid.trim().is_empty();
+            if fresh && gone {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }

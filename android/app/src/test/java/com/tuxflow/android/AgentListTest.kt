@@ -47,6 +47,23 @@ class AgentListTest {
     }
 
     @Test
+    fun the_project_last_opened_comes_first_below_a_waiting_one() {
+        val list = AgentList(
+            protocol = 3,
+            now = 100,
+            agents = listOf(
+                agent("alpha", true, rank = 0),
+                agent("beta", true, rank = 1).copy(rang = 90, activity = 90),
+                agent("gamma", false, rank = 2),
+                agent("delta", true, rank = 3),
+            ),
+        )
+        assertEquals(listOf("beta", "delta", "alpha", "gamma"), list.projects(first = "/srv/delta").map { it.name })
+        assertEquals(listOf("delta"), list.projects("del", first = "/srv/delta").map { it.name })
+        assertEquals(listOf("beta", "alpha", "gamma", "delta"), list.projects(first = "/srv/gone").map { it.name })
+    }
+
+    @Test
     fun a_projects_icon_is_named_by_hash_and_fetched_by_its_launch_directory() {
         val text = """{"protocol":3,"can":["icon"],"now":0,"agents":[
             {"file":"0123456789abcdef/00-tf-claude-1.sh","project":"app","dir":"/srv/app","title":"claude","session":"tf-claude-1","running":false,"icon":"feedc0de00000000"},

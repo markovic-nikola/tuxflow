@@ -405,7 +405,7 @@ private fun AgentList(model: AppModel, list: AgentList, query: String) {
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val projects = list.projects(query)
+        val projects = list.projects(query, model.lastOpened)
         if (projects.isEmpty()) {
             item { Text("No project or agent matches \"${query.trim()}\".", color = Tf.Secondary, fontSize = 14.sp, modifier = Modifier.padding(4.dp)) }
         }

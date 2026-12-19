@@ -38,15 +38,18 @@ data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, 
     /**
      * Projects with their agents: those with an agent waiting on the user
      * first (what the app is usually opened for; the list has no card of
-     * its own for them), then the desktop sidebar's order where the server
-     * says it (`rank`); otherwise — a project another machine published,
-     * or a server from before ranks — after those, running first, then by
-     * name.
+     * its own for them), then the project whose directory is [first] — the
+     * one last opened on the phone, so coming back from its terminal does
+     * not mean scrolling down to it again — then the desktop sidebar's
+     * order where the server says it (`rank`); otherwise — a project
+     * another machine published, or a server from before ranks — after
+     * those, running first, then by name.
      */
-    fun projects(): List<Project> = agents.groupBy { it.project to it.dir }
+    fun projects(first: String? = null): List<Project> = agents.groupBy { it.project to it.dir }
         .map { (k, v) -> Project(k.first, k.second, v) }
         .sortedWith(
             compareBy<Project> { !it.waiting(now) }
+                .thenBy { it.dir != first }
                 .thenBy { it.rank ?: Int.MAX_VALUE }
                 .thenBy { it.running == 0 }
                 .thenBy { it.name.lowercase() },
@@ -58,10 +61,10 @@ data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, 
      * only the agents whose name or summary match, and a project left with
      * none is dropped. Case is ignored; a blank query keeps everything.
      */
-    fun projects(query: String): List<Project> {
+    fun projects(query: String, first: String? = null): List<Project> {
         val q = query.trim()
-        if (q.isEmpty()) return projects()
-        return projects().mapNotNull { p ->
+        if (q.isEmpty()) return projects(first)
+        return projects(first).mapNotNull { p ->
             if (p.name.contains(q, ignoreCase = true)) return@mapNotNull p
             val agents = p.agents.filter { it.title.contains(q, ignoreCase = true) || it.summary.contains(q, ignoreCase = true) }
             if (agents.isEmpty()) null else p.copy(agents = agents)

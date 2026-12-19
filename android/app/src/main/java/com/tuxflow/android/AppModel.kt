@@ -350,8 +350,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     var onBell: () -> Unit = {}
 
+    /** The directory of the project last opened here, listed first (`AgentList.projects`). */
+    var lastOpened by mutableStateOf(app.getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).getString(LAST_OPENED, null))
+        private set
+
     private fun openTerminal(agent: Agent, command: String) {
         val r = remote ?: return
+        if (lastOpened != agent.dir) {
+            lastOpened = agent.dir
+            getApplication<Application>().getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).edit().putString(LAST_OPENED, agent.dir).apply()
+        }
         lateinit var session: TerminalSession
         val transport = SshTransport(
             r,
@@ -526,3 +534,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         remote?.disconnect()
     }
 }
+
+/** The list's own preferences: which project was opened last. */
+private const val LIST_PREFS = "list"
+private const val LAST_OPENED = "last_opened"

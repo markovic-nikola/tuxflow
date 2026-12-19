@@ -33,6 +33,20 @@ public final class TerminalRenderer {
 
     private final float[] asciiMeasures = new float[127];
 
+    /**
+     * Patch 4: stand-ins for symbols CLI tools draw that no font here has
+     * (none of the app's five, and none of Android's: Claude Code's
+     * "⏵⏵ accept edits on" came out as two boxes, its "⎿" under every tool
+     * call the same). Each is drawn as the look-alike beside it, which the
+     * terminal fonts or Android's symbol fallback carry; ⏸⏹⏺ exist only in
+     * the colour emoji font, which a one-cell squeeze distorts. Every pair is
+     * one char wide in UTF-16 and one column in wcwidth, so indices hold.
+     * Drawn only: the emulator's text, and so a copy, keeps the original.
+     */
+    private static final String STAND_IN_FROM = "\u23F4\u23F5\u23F6\u23F7\u23F8\u23F9\u23FA\u23BF";
+    private static final String STAND_IN_TO = "\u25C2\u25B8\u25B4\u25BE\u2016\u25A0\u25CF\u2514";
+    private char[] standInLine = new char[0];
+
     public TerminalRenderer(int textSize, Typeface typeface) {
         mTextSize = textSize;
         mTypeface = typeface;
@@ -81,8 +95,8 @@ public final class TerminalRenderer {
             }
 
             TerminalRow lineObject = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(row));
-            final char[] line = lineObject.mText;
             final int charsUsedInLine = lineObject.getSpaceUsed();
+            final char[] line = withStandIns(lineObject.mText, charsUsedInLine);
 
             long lastRunStyle = 0;
             boolean lastRunInsideCursor = false;
@@ -245,5 +259,24 @@ public final class TerminalRenderer {
 
     public int getFontLineSpacing() {
         return mFontLineSpacing;
+    }
+
+    /** The row as drawn: [text] itself, or a copy with [STAND_IN_FROM] replaced. */
+    private char[] withStandIns(char[] text, int used) {
+        int first = -1;
+        for (int i = 0; i < used; i++) {
+            if (text[i] >= '\u23BF' && text[i] <= '\u23FA' && STAND_IN_FROM.indexOf(text[i]) >= 0) {
+                first = i;
+                break;
+            }
+        }
+        if (first < 0) return text;
+        if (standInLine.length < text.length) standInLine = new char[text.length];
+        System.arraycopy(text, 0, standInLine, 0, text.length);
+        for (int i = first; i < used; i++) {
+            final int at = STAND_IN_FROM.indexOf(standInLine[i]);
+            if (at >= 0) standInLine[i] = STAND_IN_TO.charAt(at);
+        }
+        return standInLine;
     }
 }

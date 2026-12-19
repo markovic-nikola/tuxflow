@@ -43,3 +43,12 @@
    and stickers can insert an image; it reaches the client's
    `onKeyboardImage(uri, release)` with the read permission requested, and
    the client calls `release` once it has read the image.
+4. **Stand-ins for symbols no font has** (`TerminalRenderer.withStandIns`).
+   CLI tools draw a few symbols from Unicode's Miscellaneous Technical block
+   that neither the app's fonts nor Android's carry: Claude Code's
+   `⏵⏵ accept edits on` and `⎿` rendered as boxes. The renderer draws a
+   look-alike from a copy of the row (⏵ ▸, ⏴ ◂, ⏶ ▴, ⏷ ▾, ⏸ ‖, ⏹ ■, ⏺ ●,
+   ⎿ └); ⏸⏹⏺ are in the colour emoji font only, and a colour emoji
+   squeezed into one cell looks worse than the stand-in. Each pair is one
+   UTF-16 char and one column, so run indices are unchanged, and the
+   emulator's text is untouched, so copying gives the original.

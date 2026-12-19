@@ -1,0 +1,43 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Sat, 19 Dec 2026 02:19:10 +0000
+Description: TuxFlow apt repository
+Label: TuxFlow
+Origin: TuxFlow
+Suite: stable
+MD5Sum:
+ 5be8dac11b07a4d950074a3e089e15f7              174 Release
+ aa4ad3897609428064d50df7fdd6347a             5030 main/binary-amd64/Packages
+ 5c130d49e6060575f705ab17c3054572             1472 main/binary-amd64/Packages.gz
+SHA1:
+ 7f4eec11757e8c494c958eedd77896700b10b8ec              174 Release
+ e220d947a92cdbf8d1a1cc7db00ae9240a427f9c             5030 main/binary-amd64/Packages
+ 6a0a2f21603aa2974bbed61d30d313eb5f4ab763             1472 main/binary-amd64/Packages.gz
+SHA256:
+ 217a7f23c2001e557cd9e6bb408595b1b7763ac0fd7f565704d356563e876c70              174 Release
+ c0ed2e4cbf9cea811f3995bcfcd297db5fcacdffd4fc2f34809e8cbc84e07b5e             5030 main/binary-amd64/Packages
+ bc8c7debb946811228db7ed4fad9fe72edb155928b10c14f8570f8819bb45059             1472 main/binary-amd64/Packages.gz
+SHA512:
+ 2969bed50929caf21439331c4a4769b150dccf91235fd77e97759b35b0a3a4adf5d9a1f22e48ce9e1adf19585b1ccb1daaadf43aeb4904e8614a850db941415c              174 Release
+ f42b5b87894fd9d7a3f4991346a0068857d76b9166241c0169616052024d9f51877c27ed0dd6ecc099cfb0b316f82609a597fd83771294e07b94282546150a81             5030 main/binary-amd64/Packages
+ 60d2024bc3e73bdd703e674e0b4903d94ddea740296c3d453f06deac7c66f5bef05f96ffe74afbc172b7db84a474d385a00c7ba5455718dee8a3cfba2a39f17e             1472 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEqxo+L7TfD9cevRPkj/Tpc5uAHMQFAmsl6Z4ACgkQj/Tpc5uA
+HMQ6Sw/+PO77EPZd9r2GEvCj4qxoRe6ZmzS/+0nP7j12JU2rXsO/3VIVtDH14VTg
+hzHb6D/06KjHjYZ6NKI26GQ2IZcyDvNfuTQ+PNzet5ooqfYxQ8XYHWkhpkFX4rRI
+60OIuGKTJZ8TPIVWlAtliQUhiDdLzFQKrz6m5McNvgZUx5JpvESV8bogRxbFdPZJ
+aFcYzANa+4WObfs5/gUkNuYanfNoFBIQ33QaVCu01tSr2909luNouogUbT/6r7Sv
+J1tF5k6QLinVji4o99C29RCXYfTpksVz7vnUkfI1mZ30SpzHnMpT6TLFUk9CI67B
+wXUTvdHOjjAMBTgR/Jik2JT61wi+4Mp/cCT78TPaMnU2qVlwwZ9L8vByQs4rewsA
+vu9f93t16LbMuD2ZMSPsA1vG07bZ6fzkSSbRfIvj0p3nDEiIJbDiPwB+pgFPHRaP
+77deT6L9quIB+1P9CMuxmICQCqply9bo/HmIO/HoBSb4sMeQ0OwfEtDiy7u6Oi7v
+kJHWn7BXt32DE1jtpxON7EcSucvfhCZflheVOxf3btZwTiyZSiEOSCCHVI0+7cDi
+B6RHSgYJA2La6fn0amn8Wwyodg6QMu9KTeA4l40K/Gti9LViiRlnhhDwByhawzNA
+N/FXrmILO4fjfOm2FqwcNxPhN9Lb00zTUNpYex2z/WFoc05mXIU=
+=XSi2
+-----END PGP SIGNATURE-----

@@ -1,0 +1,110 @@
+Package: tuxflow
+Architecture: amd64
+Version: 0.2.53-1
+Priority: optional
+Section: devel
+Maintainer: Nikola Markovic <markovic-nikola@users.noreply.github.com>
+Installed-Size: 37646
+Depends: libc6 (>= 2.34), libc6 (>= 2.39)
+Recommends: pulseaudio-utils
+Filename: pool/main/t/tuxflow/tuxflow_0.2.53-1_amd64.deb
+Size: 10907300
+MD5sum: 4a51f796ebda9379608890e3fa62b0fd
+SHA1: 40995e4a943b64106c8b316b1c8e017c92f57435
+SHA256: fb2b18a6f20600ba1142c8d552ff65010c773605a572b252a1206f5076efbf47
+SHA512: e920032aa57b6eefbeed6b4eeb41b9fc0e2191a3e38af1177f2f2dde0f3817b66281980bf3bc69e383624d6750452e1a17d1bddf7124072292655ff04013477f
+Homepage: https://markovic-nikola.github.io/tuxflow/
+Description: A Linux-native dev environment manager
+ TuxFlow lets developers manage their entire dev environment from one window —
+ start/stop/restart dev servers, run multiple AI coding agents side by side,
+ follow their output and status, and expose an MCP server so AI agents can
+ observe and control neighboring processes.
+
+Package: tuxflow
+Architecture: amd64
+Version: 0.2.54-1
+Priority: optional
+Section: devel
+Maintainer: Nikola Markovic <markovic-nikola@users.noreply.github.com>
+Installed-Size: 37655
+Depends: libc6 (>= 2.34), libc6 (>= 2.39)
+Recommends: pulseaudio-utils
+Filename: pool/main/t/tuxflow/tuxflow_0.2.54-1_amd64.deb
+Size: 10906956
+MD5sum: 6179eeaccac3623e5aa63609019a24b6
+SHA1: 3755b64b15aa33337796669fc3286de83e823c53
+SHA256: 97746fbc35b6972460f55b5cd066b7b15fd2329bc4189b6d2c99230834ee7a34
+SHA512: a9955bfe2b51abcf3e1f72411a29b611fd871f5bf3c4d2a0393e6884dddc3b111fefb0175128d3ead79b44be19990ea5ae4e2760638534f0a20a048802064dd2
+Homepage: https://markovic-nikola.github.io/tuxflow/
+Description: A Linux-native dev environment manager
+ TuxFlow lets developers manage their entire dev environment from one window —
+ start/stop/restart dev servers, run multiple AI coding agents side by side,
+ follow their output and status, and expose an MCP server so AI agents can
+ observe and control neighboring processes.
+
+Package: tuxflow
+Architecture: amd64
+Version: 0.2.55-1
+Priority: optional
+Section: devel
+Maintainer: Nikola Markovic <markovic-nikola@users.noreply.github.com>
+Installed-Size: 37661
+Depends: libc6 (>= 2.34), libc6 (>= 2.39)
+Recommends: pulseaudio-utils
+Filename: pool/main/t/tuxflow/tuxflow_0.2.55-1_amd64.deb
+Size: 10915848
+MD5sum: d0f389c78fd9ebf1477a4b77fb9e5bc7
+SHA1: bbfa7e728e8aa047c546c8665a68d532f20378f7
+SHA256: 1fa040ff89838c37bc2141ba7eba820866dcb18232b9c96daafa5bc8f42c6ef4
+SHA512: 183fac9771b221cb65f66a8403b14fbdd493656829a2cfe911c6c1f40a2470feb487d2dae0fe3b1929492fe1316af8f4aa859022b269a357a17829830c440cf3
+Homepage: https://markovic-nikola.github.io/tuxflow/
+Description: A Linux-native dev environment manager
+ TuxFlow lets developers manage their entire dev environment from one window —
+ start/stop/restart dev servers, run multiple AI coding agents side by side,
+ follow their output and status, and expose an MCP server so AI agents can
+ observe and control neighboring processes.
+
+Package: tuxflow
+Architecture: amd64
+Version: 0.2.56-1
+Priority: optional
+Section: devel
+Maintainer: Nikola Markovic <markovic-nikola@users.noreply.github.com>
+Installed-Size: 41814
+Depends: libc6 (>= 2.34), libc6 (>= 2.39)
+Recommends: pulseaudio-utils
+Filename: pool/main/t/tuxflow/tuxflow_0.2.56-1_amd64.deb
+Size: 12020432
+MD5sum: 45d57630b4a147bc8dbc92f13a84f818
+SHA1: 96e4c7f0e33d9f94c83920a1cb44053299c8ae01
+SHA256: 9e1d91b74c24646271c61a79ac51ece9bde46c777b562fb17872edca1624da9f
+SHA512: 6024388cd0de1d5b200a549d836b7a4621967b7a74d5f49505c2b736dd6b6785fb40b46fffc84a83be305e343c07020eaa0dc44f58c54b0765baad6d1f6df3cd
+Homepage: https://markovic-nikola.github.io/tuxflow/
+Description: A Linux-native dev environment manager
+ TuxFlow lets developers manage their entire dev environment from one window —
+ start/stop/restart dev servers, run multiple AI coding agents side by side,
+ follow their output and status, and expose an MCP server so AI agents can
+ observe and control neighboring processes.
+
+Package: tuxflow
+Architecture: amd64
+Version: 0.2.57-1
+Priority: optional
+Section: devel
+Maintainer: Nikola Markovic <markovic-nikola@users.noreply.github.com>
+Installed-Size: 41888
+Depends: libc6 (>= 2.34), libc6 (>= 2.39)
+Recommends: pulseaudio-utils
+Filename: pool/main/t/tuxflow/tuxflow_0.2.57-1_amd64.deb
+Size: 12035308
+MD5sum: 3b59e61e25db182cc7d6ba13d85ed807
+SHA1: 0d7a166006c04bec090aedd92da9c75411aabc1c
+SHA256: 041d513f7df6faad9bab51216aa13665f3a609fc162ac2bec724345a659d4f87
+SHA512: 6d6c2b062655bb601b27a6499b571159b26d49d08f3eb6335aae9829d073a441b03c7a030b720a6df048f5f1a12a6882c0bb6200a383f603c17f2765a4bcee33
+Homepage: https://markovic-nikola.github.io/tuxflow/
+Description: A Linux-native dev environment manager
+ TuxFlow lets developers manage their entire dev environment from one window —
+ start/stop/restart dev servers, run multiple AI coding agents side by side,
+ follow their output and status, and expose an MCP server so AI agents can
+ observe and control neighboring processes.
+

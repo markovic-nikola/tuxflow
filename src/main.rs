@@ -501,6 +501,13 @@ struct ProjectState {
     /// Separate from `git` because it costs its own round trips — the
     /// porcelain status can't produce `+N −M`.
     diffstat: tuxflow_core::remote::git::DiffStat,
+    /// When the status shown in `git`/`diffstat` was read. Polls run
+    /// side by side (the plain poll beside a fetch, a tick beside a sync's
+    /// settle) and land in any order, so a report read EARLIER than the
+    /// one shown is dropped (`apply_git`): a plain poll that read the refs
+    /// before a fetch moved them, landing after it, put ↓0 back over the
+    /// fetch's ↓1 until the next tick 20 s later.
+    git_read_at: Option<Instant>,
     /// The project's avatar, resolved once at load; None falls back to the
     /// initials square. Already checked to exist — `view` runs every frame
     /// and must never stat the disk.
@@ -1234,6 +1241,8 @@ enum Event {
     },
     GitPolled {
         project: u64,
+        /// When the status was read: see `ProjectState::git_read_at`.
+        read_at: Instant,
         status: Option<tuxflow_core::remote::git::GitStatus>,
         diffstat: tuxflow_core::remote::git::DiffStat,
         /// This poll ran `git fetch` first — its arrival releases the
@@ -1253,6 +1262,7 @@ enum Event {
     /// carrying pre-sync numbers.
     GitSyncSettled {
         project: u64,
+        read_at: Instant,
         status: Option<tuxflow_core::remote::git::GitStatus>,
         diffstat: tuxflow_core::remote::git::DiffStat,
     },
@@ -1726,6 +1736,7 @@ impl App {
             terminals_created: 0,
             git: None,
             diffstat: tuxflow_core::remote::git::DiffStat::default(),
+            git_read_at: None,
             icon: None,
             detected_configs: Vec::new(),
             detected_full: Vec::new(),
@@ -2888,6 +2899,7 @@ impl App {
         location: ProjectLocation,
         fetch_first: bool,
         wrap: impl Fn(
+            Instant,
             Option<tuxflow_core::remote::git::GitStatus>,
             tuxflow_core::remote::git::DiffStat,
         ) -> Event
@@ -2899,19 +2911,45 @@ impl App {
                 if fetch_first {
                     tuxflow_core::remote::git::fetch(&location);
                 }
-                let status = tuxflow_core::remote::git::query_status(&location)?;
+                // After the fetch: what this report shows was read now.
+                let read_at = Instant::now();
+                let status = tuxflow_core::remote::git::query_status(&location);
                 // Only worth the extra round trips once we know it IS a
                 // repo — the diffstat on a non-repo is two failed calls.
-                Some((status, tuxflow_core::remote::git::query_diffstat(&location)))
+                let answer =
+                    status.map(|s| (s, tuxflow_core::remote::git::query_diffstat(&location)));
+                (read_at, answer)
             }),
             move |joined| {
-                let answer = joined.ok().flatten();
+                let (read_at, answer) = joined.unwrap_or_else(|_| (Instant::now(), None));
                 wrap(
+                    read_at,
                     answer.as_ref().map(|(s, _)| s.clone()),
                     answer.map(|(_, d)| d).unwrap_or_default(),
                 )
             },
         )
+    }
+
+    /// Show a git report on `project`'s chips unless the one shown was
+    /// read later (`git_read_at`).
+    fn apply_git(
+        &mut self,
+        project: u64,
+        read_at: Instant,
+        status: Option<tuxflow_core::remote::git::GitStatus>,
+        diffstat: tuxflow_core::remote::git::DiffStat,
+    ) {
+        let Some(pidx) = self.project_index(project) else {
+            return;
+        };
+        let p = &mut self.projects[pidx];
+        if p.git_read_at.is_some_and(|shown| shown > read_at) {
+            return;
+        }
+        p.git_read_at = Some(read_at);
+        p.git = status;
+        p.diffstat = diffstat;
     }
 
     /// Poll git for the ACTIVE project on a worker — on switch and on
@@ -2925,14 +2963,17 @@ impl App {
             return Task::none();
         }
         let id = project.id;
-        Self::query_git_task(project.location.clone(), false, move |status, diffstat| {
-            Event::GitPolled {
+        Self::query_git_task(
+            project.location.clone(),
+            false,
+            move |read_at, status, diffstat| Event::GitPolled {
                 project: id,
+                read_at,
                 status,
                 diffstat,
                 fetched: false,
-            }
-        })
+            },
+        )
     }
 
     /// The chip refresh that can DISCOVER commits to pull: `poll_git`
@@ -2973,8 +3014,9 @@ impl App {
         Some(Self::query_git_task(
             location,
             true,
-            move |status, diffstat| Event::GitPolled {
+            move |read_at, status, diffstat| Event::GitPolled {
                 project,
+                read_at,
                 status,
                 diffstat,
                 fetched: true,
@@ -6895,6 +6937,7 @@ impl App {
             }
             Event::GitPolled {
                 project,
+                read_at,
                 status,
                 diffstat,
                 fetched,
@@ -6905,10 +6948,7 @@ impl App {
                     // set honest.
                     self.git_fetching.remove(&project);
                 }
-                if let Some(pidx) = self.project_index(project) {
-                    self.projects[pidx].git = status;
-                    self.projects[pidx].diffstat = diffstat;
-                }
+                self.apply_git(project, read_at, status, diffstat);
                 Task::none()
             }
             Event::GitSync => self.start_git_sync(),
@@ -6943,8 +6983,9 @@ impl App {
                         tasks.push(Self::query_git_task(
                             location,
                             false,
-                            move |status, diffstat| Event::GitSyncSettled {
+                            move |read_at, status, diffstat| Event::GitSyncSettled {
                                 project,
+                                read_at,
                                 status,
                                 diffstat,
                             },
@@ -6960,6 +7001,7 @@ impl App {
             }
             Event::GitSyncSettled {
                 project,
+                read_at,
                 status,
                 diffstat,
             } => {
@@ -6968,10 +7010,7 @@ impl App {
                 // ones. A `GitPolled` arriving mid-sync keeps updating the
                 // (hidden) counters without ending the wait.
                 self.git_syncing.remove(&project);
-                if let Some(pidx) = self.project_index(project) {
-                    self.projects[pidx].git = status;
-                    self.projects[pidx].diffstat = diffstat;
-                }
+                self.apply_git(project, read_at, status, diffstat);
                 Task::none()
             }
             Event::OpenGitChanges => self.open_git_changes(),

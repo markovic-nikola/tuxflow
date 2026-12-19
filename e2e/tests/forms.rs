@@ -60,8 +60,11 @@ const PANE: (u32, u32, u32, u32) = (310, 0, 880, 760);
 /// menu's red destructive item, its last ("Delete Command", "Remove
 /// Project"), waiting for the menu and then the form to be drawn. Lines
 /// are found on screen: CI's fonts space the items differently, and a
-/// fixed offset there landed on a neighbouring item.
-fn menu_above_red(app: &App, x: i16, y: i16, above: usize) {
+/// fixed offset there landed on a neighbouring item. The menu must show
+/// exactly `items` lines before anything is clicked: a capture that
+/// counted one short (a menu still drawing, Edit Project not offered yet)
+/// once sent the click to New Command three items up.
+fn menu_above_red(app: &App, x: i16, y: i16, items: usize, above: usize) {
     // The menu's text column: left of it sits the sidebar row under the
     // menu's corner. The red is looked for BELOW the clicked row, whose
     // own red stop button (and a card's header buttons) would otherwise
@@ -78,10 +81,30 @@ fn menu_above_red(app: &App, x: i16, y: i16, above: usize) {
     });
     assert!(opened, "no context menu at ({x}, {y})");
     app.settle();
-    let shot = app.capture();
-    let (rx, ry) = red(&shot).expect("the menu's red item");
-    let ry = ry as u32;
-    let lines = shot.text_lines((column.0, column.1, column.2, ry + 12 - column.1), 120);
+    let mut seen = Vec::new();
+    let (rx, ry, lines) = wait_for("the whole menu", Duration::from_secs(10), || {
+        let shot = app.capture();
+        let (rx, ry) = red(&shot)?;
+        let ry = ry as u32;
+        // Text, not the menu's 1-2 px top edge (or a row's under it).
+        let lines: Vec<(u32, u32)> = shot
+            .text_lines((column.0, column.1, column.2, ry + 12 - column.1), 120)
+            .into_iter()
+            .filter(|(top, bottom)| bottom - top >= 4)
+            .collect();
+        if lines.len() == items {
+            return Some((rx, ry, lines));
+        }
+        if seen != lines {
+            eprintln!(
+                "menu at ({x}, {y}): {} lines, not {items}: {lines:?}",
+                lines.len()
+            );
+            seen = lines;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        None
+    });
     let red_line = lines
         .iter()
         .position(|&(top, bottom)| (top..=bottom).contains(&ry))
@@ -181,8 +204,8 @@ fn a_command_added_then_edited_through_the_forms() {
     // Edit Command from the row's menu (worker is the third row): a new
     // name and a new command line. The edit restarts it under the new
     // name; the old run ends.
-    // Edit Command, Copy Command, then the red Delete Command.
-    menu_above_red(&app, 100, 189, 2);
+    // Start / Stop, Restart, Edit Command, Copy Command, Delete Command.
+    menu_above_red(&app, 100, 189, 5, 2);
     fill(&app, 749, 243, "jobs");
     fill(&app, 749, 311, second.to_str().unwrap());
     app.shot("edit-command");
@@ -220,8 +243,9 @@ fn a_project_edited_through_its_form() {
 
     // Edit Project from the card's menu: rename it, switch test off and
     // the held-back lint on.
-    // … Edit Project, Copy Path, then the red Remove Project.
-    menu_above_red(&app, 100, 72, 2);
+    // Start, Stop and Restart All, New Terminal, Command, Agent and SSH
+    // Connection, Open in Editor, Edit Project, Copy Path, Remove Project.
+    menu_above_red(&app, 100, 72, 11, 2);
     fill(&app, 732, 111, "webshop");
     app.click(845, 433);
     app.click(845, 546);

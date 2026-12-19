@@ -1,0 +1,59 @@
+# The end-to-end suite on a fresh ubuntu-24.04 runner: what it needs
+# installed, the build cache, the run, and the screenshots and logs when it
+# fails. Shared by ci.yml's e2e job and e2e-repeat.yml, so the repeat runs
+# exactly what CI runs.
+name: End-to-end tests
+description: Install Xvfb, sshd and tmux, then run scripts/e2e.sh
+inputs:
+  artifact:
+    description: Name of the screenshots-and-logs artifact uploaded on failure
+    default: e2e-artifacts
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    # Xvfb to draw on; sshd and tmux for the remote half; the libraries
+    # winit and wgpu open at run time (the .deb links libc alone).
+    - name: Install Xvfb, sshd, tmux and runtime libraries
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          xvfb openssh-server tmux \
+          libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 \
+          libegl1 libgl1 libgl1-mesa-dri fonts-dejavu-core
+
+    - name: Cache cargo
+      uses: actions/cache@v5
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: ${{ runner.os }}-e2e-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: ${{ runner.os }}-e2e-
+
+    # The names of failed tests go to the run's summary page, so a repeat
+    # run says at a glance which scenario is flaky.
+    - name: Run end-to-end tests
+      shell: bash
+      env:
+        TUXFLOW_E2E_REQUIRE_REMOTE: "1"
+      run: |
+        set -o pipefail
+        if ! scripts/e2e.sh 2>&1 | tee e2e.log; then
+          {
+            echo "### Failed end-to-end tests"
+            sed -n '/^failures:$/,/^test result/p' e2e.log | grep -E '^    [a-z_]+$' | sed 's/^ */- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+
+    - name: Upload screenshots and logs
+      if: failure()
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ inputs.artifact }}
+        path: target/e2e

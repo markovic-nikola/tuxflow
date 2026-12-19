@@ -50,40 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      # Xvfb to draw on; sshd and tmux for the remote half; the libraries
-      # winit and wgpu open at run time (the .deb links libc alone).
-      - name: Install Xvfb, sshd, tmux and runtime libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            xvfb openssh-server tmux \
-            libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 \
-            libegl1 libgl1 libgl1-mesa-dri fonts-dejavu-core
-
-      - name: Cache cargo
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-e2e-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-e2e-
-
-      - name: Run end-to-end tests
-        env:
-          TUXFLOW_E2E_REQUIRE_REMOTE: "1"
-        run: scripts/e2e.sh
-
-      - name: Upload screenshots and logs
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: e2e-artifacts
-          path: target/e2e
+      - uses: ./.github/actions/e2e
 
   # The phone app (android/): its unit tests and a release build, unsigned
   # here — the signed APK is the release workflow's. Beside the checks above

@@ -271,6 +271,12 @@ impl Display {
     }
 
     fn button(&self, button: u8, x: i16, y: i16) {
+        // From a pixel aside, so the move is never a no-op: X reports no
+        // motion for a move to where the pointer already is, and the app
+        // places a context menu at the last position it was TOLD about —
+        // a right-click repeated in place on a window that had not seen
+        // the first one opened its menu at (0, 0).
+        self.move_to(x.saturating_sub(1), y);
         self.move_to(x, y);
         std::thread::sleep(Duration::from_millis(30));
         self.fake(xproto::BUTTON_PRESS_EVENT, button, 0, 0);

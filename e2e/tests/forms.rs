@@ -62,10 +62,13 @@ const PANE: (u32, u32, u32, u32) = (310, 0, 880, 760);
 /// are found on screen: CI's fonts space the items differently, and a
 /// fixed offset there landed on a neighbouring item.
 fn menu_above_red(app: &App, x: i16, y: i16, above: usize) {
-    // The text column only: left of it sits the sidebar row under the
-    // menu's corner, right of it that row's red stop button.
-    let column = (x as u32 + 6, y as u32, 150, 440);
-    let red = |shot: &Image| shot.find(column, [241, 76, 76], 40, 10);
+    // The menu's text column: left of it sits the sidebar row under the
+    // menu's corner. The red is looked for BELOW the clicked row, whose
+    // own red stop button (and a card's header buttons) would otherwise
+    // pass for the menu — with CI's fonts the button sits within reach.
+    let column = (x as u32 + 6, y as u32, 120, 440);
+    let below = (column.0, y as u32 + 16, column.2, 424);
+    let red = |shot: &Image| shot.find(below, [241, 76, 76], 40, 10);
     // Wait for the menu ITSELF, right-clicking again if it never comes:
     // on a slow runner the first click can land before the app takes it,
     // and the card's hover buttons appearing is no sign of a menu.

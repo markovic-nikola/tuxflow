@@ -194,7 +194,7 @@ command="if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/bash -lc \"$SSH_ORI
 command="~/.local/bin/tuxflow-agents --serve",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ecdsa-sha2-nistp256 AAAA... tuxflow-phone
 ```
 
-Every [release](https://github.com/markovic-nikola/tuxflow/releases/latest) carries the app as `tuxflow-<version>-android.apk` (Android 8 or newer). Download it on the phone and open it to install; Android asks once to allow installs from your browser or file manager. Later releases install over it and keep its login key. To build it yourself instead, with JDK 21 and the Android SDK installed:
+Every [release](https://github.com/markovic-nikola/tuxflow/releases/latest) carries the app as `tuxflow-<version>-android.apk` (Android 8 or newer). Download it on the phone and open it to install; Android asks once to allow installs from your browser or file manager. After that the app updates itself: when a newer release carries an APK, a banner on the agent list offers it (or tap the version line at the bottom of Settings to check now), and Update downloads it, checks it against the release's checksum and hands it to Android's installer. The update keeps the app's login key and settings. To build it yourself instead, with JDK 21 and the Android SDK installed:
 
 ```bash
 cd android

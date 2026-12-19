@@ -314,3 +314,299 @@ fn a_file_copied_in_a_file_manager_is_uploaded_when_pasted_into_a_remote_termina
     });
     app.shot("local-pasted");
 }
+
+/// What the phone's restricted key runs: `--serve` with the command the app
+/// sends as `$SSH_ORIGINAL_COMMAND` (Remote.kt quotes every argument).
+fn phone_command(args: &[&str]) -> String {
+    let quoted: Vec<String> = args.iter().map(|a| format!("'{a}'")).collect();
+    let original = format!("~/.local/bin/tuxflow-agents {}", quoted.join(" "));
+    format!(
+        "SSH_ORIGINAL_COMMAND={} \"$HOME/.local/bin/tuxflow-agents\" --serve",
+        sh_quote(&original)
+    )
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn phone(host: &Host, e: &E2e, args: &[&str]) -> String {
+    host.ssh(e, &phone_command(args))
+}
+
+/// `--json`'s agents, once it parses.
+fn agents(host: &Host, e: &E2e) -> Vec<serde_json::Value> {
+    let out = phone(host, e, &["--json"]);
+    let v: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|err| panic!("--json: {err}\n{out}"));
+    v["agents"].as_array().cloned().unwrap_or_default()
+}
+
+fn agent<'a>(list: &'a [serde_json::Value], title: &str) -> Option<&'a serde_json::Value> {
+    list.iter().find(|a| a["title"] == title)
+}
+
+/// A 16x16 PNG of one colour: a project icon for the desktop to render.
+fn png_square(path: &std::path::Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut enc = png::Encoder::new(std::fs::File::create(path).unwrap(), 16, 16);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut w = enc.write_header().unwrap();
+    w.write_image_data(&[200, 80, 40].repeat(16 * 16)).unwrap();
+}
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
+    let e = E2e::new("phone-picker");
+    let Some(host) = Host::start(&e) else { return };
+    // An agent that answers each line it is sent.
+    let agent_sh = e.script(
+        "agent.sh",
+        "echo 'agent ready'\nwhile IFS= read -r line; do echo \"got: $line\"; done",
+    );
+    let idle = e.script("idle.sh", "exec sleep 100000");
+    let first = remote_project(
+        &e,
+        "pa",
+        &format!(
+            "[project]\nname = \"pa\"\n\n\
+             [[process]]\nname = \"helper\"\ncommand = \"{}\"\ncategory = \"agent\"\n\n\
+             [[process]]\nname = \"srv\"\ncommand = \"{}\"\n",
+            agent_sh.display(),
+            idle.display()
+        ),
+    );
+    let second = remote_project(
+        &e,
+        "pb",
+        &format!(
+            "[project]\nname = \"pb\"\n\n\
+             [[process]]\nname = \"bot\"\ncommand = \"{}\"\ncategory = \"agent\"\n",
+            agent_sh.display()
+        ),
+    );
+    // The sidebar's order, and an icon picked on the host for the first.
+    let logo = e.root.join("remote/pa/logo.png");
+    png_square(&logo);
+    tuxflow_e2e::write(
+        &e.config.join("tuxflow/projects.toml"),
+        &format!(
+            "directories = [\"{first}\", \"{second}\"]\n\n[icons]\n\"{first}\" = \"ssh://{HOST}{}\"\n",
+            logo.display()
+        ),
+    );
+
+    let app = e.launch(&[]);
+    let mut mcp = app.mcp("pa");
+    let _ = app.mcp("pb");
+
+    // Every agent the desktop knows, and nothing else, in sidebar order,
+    // the first with the icon the desktop rendered.
+    let list = wait_for("both agents, ranked, with the icon", T, || {
+        let list = agents(&host, &e);
+        let ready = list.len() == 2
+            && list.iter().all(|a| a["rank"].is_number())
+            && agent(&list, "helper").is_some_and(|a| a["icon"].is_string());
+        ready.then_some(list)
+    });
+    assert!(
+        agent(&list, "srv").is_none(),
+        "a command was listed: {list:?}"
+    );
+    let helper = agent(&list, "helper").unwrap().clone();
+    let bot = agent(&list, "bot").unwrap();
+    assert_eq!(helper["project"], "pa");
+    assert_eq!(helper["running"], false);
+    assert_eq!(helper["rank"], 0, "{list:?}");
+    assert_eq!(bot["rank"], 1, "{list:?}");
+    assert!(bot.get("icon").is_none(), "pb has no icon: {bot}");
+
+    // The icon's bytes are a PNG, asked for by the project's directory
+    // among the launch lists, as the phone does (`"icon"` is its hash, to
+    // tell when to ask again).
+    let file = helper["file"].as_str().unwrap().to_string();
+    let launch_dir = file.split('/').next().unwrap();
+    let magic = host.ssh(
+        &e,
+        &format!(
+            "{} | head -c 4 | tail -c 3",
+            phone_command(&["--icon", launch_dir])
+        ),
+    );
+    assert_eq!(magic, "PNG");
+
+    // Started from the phone: the session ▶ would use, adopted by the
+    // desktop without a click.
+    let mut start = std::process::Command::new(e.root.join("bin/ssh"))
+        .args(["-tt", "-o", "BatchMode=yes", HOST])
+        .arg(phone_command(&["--start", &file, "new"]))
+        .env("TUXFLOW_E2E_SANDBOX", &e.root)
+        // The terminal type the phone's ssh asks for; tmux will not attach
+        // to one without it.
+        .env("TERM", "xterm-256color")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(e.artifacts.join("phone-start.log")).unwrap())
+        .stderr(std::fs::File::create(e.artifacts.join("phone-start.err")).unwrap())
+        .spawn()
+        .unwrap();
+    wait_until("the phone's session on the host", T, || {
+        host.tmux(&["ls", "-F", "#{session_name}"])
+            .is_some_and(|s| s.lines().any(|l| l.starts_with("tf-helper-")))
+    });
+    let _ = start.kill();
+    let _ = start.wait();
+    wait_status(&mut mcp, "helper", "Running");
+    let id = wait_for("the agent running in --json", T, || {
+        let list = agents(&host, &e);
+        let a = agent(&list, "helper")?;
+        (a["running"] == true).then(|| a["id"].as_str().unwrap().to_string())
+    });
+
+    // A quick reply reaches the agent, and the desktop's terminal shows it.
+    host.ssh(
+        &e,
+        &format!(
+            "printf 'hello from the phone' | {}",
+            phone_command(&["--send", &id, "text"])
+        ),
+    );
+    wait_until("the reply in the desktop's terminal", T, || {
+        mcp.logs("helper").contains("got: hello from the phone")
+    });
+    let peek = phone(&host, &e, &["--peek", &id, "5"]);
+    assert!(peek.contains("got: hello from the phone"), "{peek}");
+    app.shot("adopted");
+}
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn files_dropped_on_a_terminal_are_uploaded_to_the_host_or_typed_locally() {
+    let e = E2e::new("file-drop");
+    let Some(_host) = Host::start(&e) else { return };
+    let name = format!("{}-drop.txt", e.tag());
+    let local = e.path(&format!("files/{name}"));
+    tuxflow_e2e::write(&local, "dropped bytes\n");
+    let local_str = local.to_str().unwrap().to_string();
+    let cat = e.script("cat.sh", "echo 'cat ready'\nexec cat");
+    let toml = |name: &str| {
+        format!(
+            "[project]\nname = \"{name}\"\n\n[[process]]\nname = \"cat\"\n\
+             command = \"{}\"\nstart_with_project = true\n",
+            cat.display()
+        )
+    };
+    let url = remote_project(&e, "rdrop", &toml("rdrop"));
+    let ldir = e.project("ldrop", &toml("ldrop"));
+
+    let app = e.launch(&[&url, ldir.to_str().unwrap()]);
+    let mut remote = app.mcp("rdrop");
+    let mut local_mcp = app.mcp("ldrop");
+    for mcp in [&mut remote, &mut local_mcp] {
+        wait_status(mcp, "cat", "Running");
+        wait_until("cat's banner", T, || mcp.logs("cat").contains("cat ready"));
+    }
+
+    // Remote: uploaded under its own name, and the HOST path typed.
+    app.open_project("rdrop");
+    app.drop_files(750, 400, &[&local]);
+    let uploaded = wait_for("the upload on the host", T, || {
+        std::fs::read_dir("/tmp")
+            .ok()?
+            .flatten()
+            .filter(|d| {
+                d.file_name()
+                    .to_string_lossy()
+                    .starts_with(".tuxflow-drop-")
+            })
+            .map(|d| d.path().join(&name))
+            .find(|p| p.is_file())
+    });
+    assert_eq!(
+        std::fs::read_to_string(&uploaded).unwrap(),
+        "dropped bytes\n"
+    );
+    let host_path = uploaded.to_str().unwrap().to_string();
+    wait_until("the host path in the remote terminal", T, || {
+        remote.logs("cat").contains(&host_path)
+    });
+    assert!(!remote.logs("cat").contains(&local_str));
+    app.shot("remote-dropped");
+
+    // Local: the path as it is.
+    app.open_project("ldrop");
+    app.drop_files(750, 400, &[&local]);
+    wait_until("the local path in the local terminal", T, || {
+        local_mcp.logs("cat").contains(&local_str)
+    });
+    app.shot("local-dropped");
+}
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn the_mic_bridge_streams_this_machines_recorder_to_the_host_while_the_app_runs() {
+    let e = E2e::new("mic-bridge");
+    let Some(host) = Host::start(&e) else { return };
+    e.settings("[tools]\nremote_microphone = true\n");
+    let r = e.root.display();
+    // This machine's "microphone": what the app's listener spawns per
+    // connection, found first on its PATH.
+    e.script(
+        "arecord",
+        &format!(
+            "echo \"$*\" > {r}/arecord.args\nwhile :; do printf TFMIC || exit; sleep 0.05; done"
+        ),
+    );
+    // What Claude Code does on the host: the arecord it finds there, which
+    // is the app's shim (the host's PATH does not reach this machine's).
+    let rec = e.script(
+        "rec.sh",
+        &format!(
+            "for i in $(seq 40); do\n\
+               \"$HOME/.local/bin/arecord\" -f S16_LE -r 16000 -c 1 -t raw -q - 2>{r}/rec.err \
+                 | head -c 20 > {r}/mic.got\n\
+               [ -s {r}/mic.got ] && break\n\
+               sleep 0.5\n\
+             done\n\
+             echo recorded\n\
+             exec sleep 100000"
+        ),
+    );
+    let url = remote_project(
+        &e,
+        "rmic",
+        &format!(
+            "[project]\nname = \"rmic\"\n\n[[process]]\nname = \"rec\"\n\
+             command = \"{}\"\nstart_with_project = true\n",
+            rec.display()
+        ),
+    );
+
+    let mut app = e.launch(&[&url]);
+    let mut mcp = app.mcp("rmic");
+    wait_status(&mut mcp, "rec", "Running");
+    wait_until("the recording", T, || mcp.logs("rec").contains("recorded"));
+    assert_eq!(
+        e.read("mic.got"),
+        "TFMIC".repeat(4),
+        "the host did not hear this machine's recorder: {}",
+        e.read("rec.err")
+    );
+    assert_eq!(
+        e.read("arecord.args").trim(),
+        "-f S16_LE -r 16000 -c 1 -t raw -q -"
+    );
+    let shim = std::fs::read_to_string(host.home.join(".local/bin/arecord")).unwrap();
+    assert!(shim.contains("TuxFlow microphone shim"), "{shim}");
+
+    // Quitting takes the microphone away: the host's process outlives the
+    // app, the bridge must not.
+    assert!(app.close().success());
+    drop(app);
+    let heard = host.ssh(
+        &e,
+        "\"$HOME/.local/bin/arecord\" -q - 2>/dev/null | head -c 5 | wc -c",
+    );
+    assert_eq!(heard, "0", "the host still records after the app quit");
+}

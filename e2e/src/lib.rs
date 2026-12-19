@@ -648,6 +648,24 @@ impl App<'_> {
         self.e.x.right_click(x, y);
     }
 
+    /// A left-button drag from `from` to `to`.
+    pub fn drag(&self, from: (i16, i16), to: (i16, i16)) {
+        self.focus();
+        self.e.x.drag(from, to);
+    }
+
+    /// Files dropped on the window at (`x`, `y`), as from a file manager.
+    pub fn drop_files(&self, x: i16, y: i16, paths: &[&Path]) {
+        let uris: Vec<String> = paths
+            .iter()
+            .map(|p| format!("file://{}", p.display()))
+            .collect();
+        assert!(
+            self.e.x.drop_files(self.window, x, y, &uris),
+            "the app never finished the drop"
+        );
+    }
+
     /// Saves a screenshot as `target/e2e/<test>/<n>-<name>.png` once the
     /// screen has settled (≤ 2 s).
     pub fn shot(&self, name: &str) -> Image {

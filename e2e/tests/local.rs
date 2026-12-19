@@ -419,3 +419,41 @@ fn git_changes_commit_and_the_sync_chip_pull_and_push() {
     });
     app.shot("synced");
 }
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn a_project_dragged_in_the_sidebar_keeps_its_new_place() {
+    let e = E2e::new("sidebar-drag");
+    let toml = |name: &str| {
+        format!("[project]\nname = \"{name}\"\n\n[[process]]\nname = \"p\"\ncommand = \"true\"\n")
+    };
+    let one = e.project("one", &toml("one"));
+    let two = e.project("two", &toml("two"));
+    let (one, two) = (one.to_str().unwrap(), two.to_str().unwrap());
+    let saved = e.config.join("tuxflow/projects.toml");
+    tuxflow_e2e::write(&saved, &format!("directories = [\"{one}\", \"{two}\"]\n"));
+    let order = || {
+        let text = std::fs::read_to_string(&saved).unwrap_or_default();
+        let (a, b) = (text.find(one), text.find(two));
+        a.zip(b).map(|(a, b)| a < b)
+    };
+
+    let mut app = e.launch(&[]);
+    app.mcp("one");
+    app.mcp("two");
+    app.shot("before");
+    // Two expanded cards, headers at y 72 and 185 (as in the
+    // single-instance screenshot): "two" by its header onto the top half
+    // of "one".
+    app.drag((150, 185), (150, 62));
+    wait_until("two saved above one", T, || order() == Some(false));
+    app.shot("after");
+
+    // It stays there: a relaunch reads it back and keeps it.
+    assert!(app.close().success());
+    drop(app);
+    let app = e.launch(&[]);
+    app.mcp("two");
+    app.shot("relaunched");
+    assert_eq!(order(), Some(false));
+}

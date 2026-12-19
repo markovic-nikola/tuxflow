@@ -245,6 +245,27 @@ impl Display {
         self.button(1, x, y);
     }
 
+    /// Presses the left button at `from`, moves to `to` in small steps (a
+    /// drag is recognised by distance, and a hover target by where the
+    /// pointer passes), and releases there.
+    pub fn drag(&self, from: (i16, i16), to: (i16, i16)) {
+        self.move_to(from.0, from.1);
+        std::thread::sleep(Duration::from_millis(50));
+        self.fake(xproto::BUTTON_PRESS_EVENT, 1, 0, 0);
+        self.sync();
+        let steps = 16;
+        for i in 1..=steps {
+            let x = from.0 + (to.0 - from.0) * i / steps;
+            let y = from.1 + (to.1 - from.1) * i / steps;
+            std::thread::sleep(Duration::from_millis(25));
+            self.move_to(x, y);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        self.fake(xproto::BUTTON_RELEASE_EVENT, 1, 0, 0);
+        self.sync();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     pub fn right_click(&self, x: i16, y: i16) {
         self.button(3, x, y);
     }
@@ -360,10 +381,7 @@ fn serve_clipboard(
     ready: std::sync::mpsc::Sender<()>,
 ) {
     use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{
-        CreateWindowAux, PropMode, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
-    };
-    use x11rb::wrapper::ConnectionExt as _;
+    use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
 
     let (conn, screen) = x11rb::connect(Some(display)).expect("clipboard connection");
     let root = conn.setup().roots[screen].root;
@@ -412,42 +430,136 @@ fn serve_clipboard(
             }
             continue;
         };
-        // Obsolete clients name no property: answer on the target.
-        let property = if req.property == 0 {
-            req.target
-        } else {
-            req.property
-        };
-        let answered = if req.target == targets_atom {
-            let mut list: Vec<u32> = served.iter().map(|(a, _)| *a).collect();
-            list.push(targets_atom);
-            conn.change_property32(
-                PropMode::REPLACE,
-                req.requestor,
-                property,
-                AtomEnum::ATOM,
-                &list,
-            )
+        answer(&conn, &served, targets_atom, &req);
+    }
+}
+
+/// Answers one `SelectionRequest` from `served` (target atom → bytes),
+/// TARGETS included.
+fn answer(
+    conn: &RustConnection,
+    served: &[(u32, Vec<u8>)],
+    targets_atom: u32,
+    req: &xproto::SelectionRequestEvent,
+) {
+    use x11rb::protocol::xproto::{PropMode, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent};
+    use x11rb::wrapper::ConnectionExt as _;
+    // Obsolete clients name no property: answer on the target.
+    let property = if req.property == 0 {
+        req.target
+    } else {
+        req.property
+    };
+    let answered = if req.target == targets_atom {
+        let mut list: Vec<u32> = served.iter().map(|(a, _)| *a).collect();
+        list.push(targets_atom);
+        conn.change_property32(
+            PropMode::REPLACE,
+            req.requestor,
+            property,
+            AtomEnum::ATOM,
+            &list,
+        )
+        .unwrap();
+        true
+    } else if let Some((target, data)) = served.iter().find(|(a, _)| *a == req.target) {
+        conn.change_property8(PropMode::REPLACE, req.requestor, property, *target, data)
             .unwrap();
-            true
-        } else if let Some((target, data)) = served.iter().find(|(a, _)| *a == req.target) {
-            conn.change_property8(PropMode::REPLACE, req.requestor, property, *target, data)
+        true
+    } else {
+        false
+    };
+    let notify = SelectionNotifyEvent {
+        response_type: SELECTION_NOTIFY_EVENT,
+        sequence: 0,
+        time: req.time,
+        requestor: req.requestor,
+        selection: req.selection,
+        target: req.target,
+        property: if answered { property } else { 0 },
+    };
+    let _ = conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify);
+    let _ = conn.flush();
+}
+
+impl Display {
+    /// Drops `uris` on `target` at root position (`x`, `y`) the way a
+    /// file manager does: XDND version 5 from a window of its own
+    /// (Enter, Position, Drop on the target's Status, the uri-list served
+    /// as `XdndSelection`), on its own connection. True once the target
+    /// says Finished; false if it never does within 10 s.
+    pub fn drop_files(&self, target: Window, x: i16, y: i16, uris: &[String]) -> bool {
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
+
+        let list: String = uris.iter().map(|u| format!("{u}\r\n")).collect();
+        let (conn, screen) = x11rb::connect(Some(&self.name)).expect("dnd connection");
+        let root = conn.setup().roots[screen].root;
+        let atom = |n: &str| {
+            conn.intern_atom(false, n.as_bytes())
+                .unwrap()
+                .reply()
+                .unwrap()
+                .atom
+        };
+        let selection = atom("XdndSelection");
+        let (enter, position, status, drop, finished) = (
+            atom("XdndEnter"),
+            atom("XdndPosition"),
+            atom("XdndStatus"),
+            atom("XdndDrop"),
+            atom("XdndFinished"),
+        );
+        let copy = atom("XdndActionCopy");
+        let uri_list = atom("text/uri-list");
+        let served = vec![(uri_list, list.into_bytes())];
+        let targets_atom = atom("TARGETS");
+        let win = conn.generate_id().unwrap();
+        conn.create_window(
+            0,
+            win,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .unwrap();
+        conn.set_selection_owner(win, selection, x11rb::CURRENT_TIME)
+            .unwrap();
+        let send = |kind: u32, data: [u32; 5]| {
+            let ev = ClientMessageEvent::new(32, target, kind, data);
+            conn.send_event(false, target, EventMask::NO_EVENT, ev)
                 .unwrap();
-            true
-        } else {
-            false
+            conn.flush().unwrap();
         };
-        let notify = SelectionNotifyEvent {
-            response_type: SELECTION_NOTIFY_EVENT,
-            sequence: 0,
-            time: req.time,
-            requestor: req.requestor,
-            selection: req.selection,
-            target: req.target,
-            property: if answered { property } else { 0 },
-        };
-        let _ = conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify);
-        let _ = conn.flush();
+        send(enter, [win, 5 << 24, uri_list, 0, 0]);
+        let pos = ((x as u32) << 16) | (y as u16 as u32);
+        send(position, [win, 0, pos, 0, copy]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut dropped = false;
+        while Instant::now() < deadline {
+            match conn.poll_for_event() {
+                Ok(Some(Event::ClientMessage(m))) if m.type_ == status && !dropped => {
+                    let accepted = m.data.as_data32()[1] & 1 == 1;
+                    assert!(accepted, "the app refused the drop");
+                    send(drop, [win, 0, 0, 0, 0]);
+                    dropped = true;
+                }
+                Ok(Some(Event::ClientMessage(m))) if m.type_ == finished => return true,
+                Ok(Some(Event::SelectionRequest(req))) => {
+                    answer(&conn, &served, targets_atom, &req)
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => return false,
+            }
+        }
+        false
     }
 }
 

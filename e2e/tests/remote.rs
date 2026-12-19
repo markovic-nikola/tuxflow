@@ -221,3 +221,96 @@ fn a_remote_port_is_tunnelled_and_mcp_reaches_the_host() {
     );
     app.shot("tunnelled");
 }
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn a_file_copied_in_a_file_manager_is_uploaded_when_pasted_into_a_remote_terminal() {
+    let e = E2e::new("remote-paste");
+    let Some(_host) = Host::start(&e) else { return };
+    // Bytes no text route could carry intact, in a file named for this
+    // sandbox so its cleanup finds the upload.
+    let name = format!("{}-paste.bin", e.tag());
+    let local = e.path(&format!("files/{name}"));
+    let bytes = b"line one\n\x00\x01\xfe binary tail\n".to_vec();
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, &bytes).unwrap();
+    let local_str = local.to_str().unwrap().to_string();
+
+    let cat = e.script("cat.sh", "echo 'cat ready'\nexec cat");
+    let toml = |name: &str| {
+        format!(
+            "[project]\nname = \"{name}\"\n\n[[process]]\nname = \"cat\"\n\
+             command = \"{}\"\nstart_with_project = true\n",
+            cat.display()
+        )
+    };
+    let url = remote_project(&e, "rpaste", &toml("rpaste"));
+    let ldir = e.project("lpaste", &toml("lpaste"));
+
+    let app = e.launch(&[&url, ldir.to_str().unwrap()]);
+    let mut remote = app.mcp("rpaste");
+    let mut local_mcp = app.mcp("lpaste");
+    for mcp in [&mut remote, &mut local_mcp] {
+        wait_status(mcp, "cat", "Running");
+        wait_until("cat's banner", T, || mcp.logs("cat").contains("cat ready"));
+    }
+
+    // Ctrl+C on a file in Nemo/Nautilus: the file list, and the local
+    // path as plain text too — the text is what a terminal used to paste.
+    // The list is CRLF-terminated as RFC 2483 says and GTK writes it
+    // (`gtk_selection_data_set_uris`, GTK 4's uri-list serializer);
+    // arboard 3.6 splits on LF alone, so a reader that does not trim the
+    // CR asks for a file whose name ends in one.
+    let uri = format!("file://{local_str}");
+    let _clipboard = e.x.own_clipboard(vec![
+        ("text/uri-list", format!("{uri}\r\n").into_bytes()),
+        (
+            "x-special/gnome-copied-files",
+            format!("copy\n{uri}").into_bytes(),
+        ),
+        ("UTF8_STRING", local_str.clone().into_bytes()),
+        ("text/plain;charset=utf-8", local_str.clone().into_bytes()),
+        ("STRING", local_str.clone().into_bytes()),
+    ]);
+
+    // Remote: the file goes to the host, and its HOST path is typed.
+    app.open_project("rpaste");
+    app.click(750, 400);
+    app.chord("Ctrl+Shift+V");
+    let uploaded = wait_for("the upload on the host", T, || {
+        std::fs::read_dir("/tmp")
+            .ok()?
+            .flatten()
+            .filter(|d| {
+                d.file_name()
+                    .to_string_lossy()
+                    .starts_with(".tuxflow-drop-")
+            })
+            .map(|d| d.path().join(&name))
+            .find(|p| p.is_file())
+    });
+    assert_eq!(
+        std::fs::read(&uploaded).unwrap(),
+        bytes,
+        "not byte-identical"
+    );
+    let host_path = uploaded.to_str().unwrap().to_string();
+    let shown = wait_for("the host path in the terminal", T, || {
+        let logs = remote.logs("cat");
+        logs.contains(&host_path).then_some(logs)
+    });
+    assert!(
+        !shown.contains(&local_str),
+        "the local path was typed into the remote terminal:\n{shown}"
+    );
+    app.shot("remote-pasted");
+
+    // Local: the path is right where it is, so it is typed as is.
+    app.open_project("lpaste");
+    app.click(750, 400);
+    app.chord("Ctrl+Shift+V");
+    wait_until("the local path in the local terminal", T, || {
+        local_mcp.logs("cat").contains(&local_str)
+    });
+    app.shot("local-pasted");
+}

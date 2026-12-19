@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
@@ -309,6 +311,143 @@ impl Display {
             }
             last = now;
         }
+    }
+}
+
+impl Display {
+    /// Takes the CLIPBOARD and serves `targets` (name → bytes) to whoever
+    /// asks, until the returned owner is dropped — what a file manager
+    /// does after Ctrl+C. Its own connection and thread, so the app's
+    /// requests are answered while the test thread waits.
+    pub fn own_clipboard(&self, targets: Vec<(&str, Vec<u8>)>) -> ClipboardOwner {
+        let name = self.name.clone();
+        let targets: Vec<(String, Vec<u8>)> = targets
+            .into_iter()
+            .map(|(t, d)| (t.to_string(), d))
+            .collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || serve_clipboard(&name, targets, flag, ready_tx));
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("clipboard owner did not take the selection");
+        ClipboardOwner {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+pub struct ClipboardOwner {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ClipboardOwner {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn serve_clipboard(
+    display: &str,
+    targets: Vec<(String, Vec<u8>)>,
+    stop: Arc<AtomicBool>,
+    ready: std::sync::mpsc::Sender<()>,
+) {
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{
+        CreateWindowAux, PropMode, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
+    };
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let (conn, screen) = x11rb::connect(Some(display)).expect("clipboard connection");
+    let root = conn.setup().roots[screen].root;
+    let atom = |n: &str| {
+        conn.intern_atom(false, n.as_bytes())
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom
+    };
+    let clipboard = atom("CLIPBOARD");
+    let targets_atom = atom("TARGETS");
+    let served: Vec<(u32, Vec<u8>)> = targets.iter().map(|(t, d)| (atom(t), d.clone())).collect();
+    let win = conn.generate_id().unwrap();
+    conn.create_window(
+        0,
+        win,
+        root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap();
+    conn.set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
+        .unwrap();
+    let owner = conn
+        .get_selection_owner(clipboard)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .owner;
+    assert_eq!(owner, win, "could not take the CLIPBOARD");
+    let _ = ready.send(());
+    while !stop.load(Ordering::SeqCst) {
+        let Ok(event) = conn.poll_for_event() else {
+            return;
+        };
+        let Some(Event::SelectionRequest(req)) = event else {
+            if event.is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            continue;
+        };
+        // Obsolete clients name no property: answer on the target.
+        let property = if req.property == 0 {
+            req.target
+        } else {
+            req.property
+        };
+        let answered = if req.target == targets_atom {
+            let mut list: Vec<u32> = served.iter().map(|(a, _)| *a).collect();
+            list.push(targets_atom);
+            conn.change_property32(
+                PropMode::REPLACE,
+                req.requestor,
+                property,
+                AtomEnum::ATOM,
+                &list,
+            )
+            .unwrap();
+            true
+        } else if let Some((target, data)) = served.iter().find(|(a, _)| *a == req.target) {
+            conn.change_property8(PropMode::REPLACE, req.requestor, property, *target, data)
+                .unwrap();
+            true
+        } else {
+            false
+        };
+        let notify = SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: req.time,
+            requestor: req.requestor,
+            selection: req.selection,
+            target: req.target,
+            property: if answered { property } else { 0 },
+        };
+        let _ = conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify);
+        let _ = conn.flush();
     }
 }
 

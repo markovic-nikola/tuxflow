@@ -257,6 +257,16 @@ impl E2e {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
+    /// Unique to this sandbox (`tfe2e-<pid>-<n>`): put it in the names of
+    /// files that leave the sandbox, so their cleanup can tell them apart.
+    pub fn tag(&self) -> String {
+        self.root
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
     /// A path in the sandbox root (fixture output and the like).
     pub fn path(&self, rel: &str) -> PathBuf {
         self.root.join(rel)
@@ -431,24 +441,36 @@ impl E2e {
                 .stderr(Stdio::null())
                 .status();
         }
-        self.remove_remote_pidfiles();
+        self.remove_host_litter();
     }
 
     /// The remote wrap keeps a pidfile in the host's /tmp and removes it
-    /// when its run ends — not when the sweep kills it. The host here is
-    /// this machine, so take back what this test left: written since it
-    /// started, naming a process that is gone (a parallel test's live
-    /// runs keep theirs).
-    fn remove_remote_pidfiles(&self) {
+    /// when its run ends — not when the sweep kills it — and an uploaded
+    /// file stays in its `/tmp/.tuxflow-drop-*` for the agent to read. The
+    /// host here is this machine, so take back what this test left:
+    /// written since it started, and for a pidfile, naming a process that
+    /// is gone (a parallel test's live runs keep theirs).
+    fn remove_host_litter(&self) {
         for entry in std::fs::read_dir("/tmp").into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !(name.starts_with(".tuxflow-") && name.ends_with(".pid")) {
-                continue;
-            }
             let fresh = entry
                 .metadata()
                 .and_then(|m| m.modified())
                 .is_ok_and(|t| t >= self.started);
+            if name.starts_with(".tuxflow-drop-") {
+                let ours = std::fs::read_dir(entry.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|f| f.file_name().to_string_lossy().contains(&self.tag()));
+                if fresh && ours {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+                continue;
+            }
+            if !(name.starts_with(".tuxflow-") && name.ends_with(".pid")) {
+                continue;
+            }
             let pid = std::fs::read_to_string(entry.path()).unwrap_or_default();
             let gone =
                 !Path::new(&format!("/proc/{}", pid.trim())).exists() || pid.trim().is_empty();
@@ -541,6 +563,29 @@ impl App<'_> {
             }
         }
         panic!("could not select {process}; title is {:?}", self.title());
+    }
+
+    /// Makes `project` the open one with Ctrl+Shift+Up/Down, read back
+    /// from the window title (`TuxFlow - <project>: …`).
+    pub fn open_project(&self, project: &str) {
+        let prefix = format!("TuxFlow - {project}:");
+        for chord in ["Ctrl+Shift+Down", "Ctrl+Shift+Up"] {
+            for _ in 0..12 {
+                if self.title().starts_with(&prefix) {
+                    return;
+                }
+                let before = self.title();
+                self.chord(chord);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while self.title() == before && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if self.title() == before {
+                    break;
+                }
+            }
+        }
+        panic!("could not open {project}; title is {:?}", self.title());
     }
 
     pub fn right_click(&self, x: i16, y: i16) {

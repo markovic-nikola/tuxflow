@@ -110,6 +110,17 @@ impl Mcp {
         .unwrap_or_default()
     }
 
+    /// A process's sidebar section: "command", "agent", "terminal", "ssh".
+    pub fn category(&mut self, process: &str) -> Option<String> {
+        let v = self.tool("list_processes", json!({})).ok()?;
+        v["processes"]
+            .as_array()?
+            .iter()
+            .find(|p| p["name"] == process)?["category"]
+            .as_str()
+            .map(|c| c.to_lowercase())
+    }
+
     pub fn names(&mut self) -> Vec<String> {
         self.tool("list_processes", json!({}))
             .ok()

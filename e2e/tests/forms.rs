@@ -1,14 +1,15 @@
 //! The forms a user fills in: adding a project, adding and editing a
-//! command, editing a project. Reached the way a user reaches them (the
+//! command, editing a project, adding agents and an SSH connection. Reached the way a user reaches them (the
 //! Ctrl+N palette, a row's or a card's right-click menu), filled with
 //! clicks and typing, and checked against what the app then runs (MCP)
 //! and what it saved (projects.toml), across a relaunch.
 //!
 //! Click targets are the forms' fixed layout in the seeded 1200x800
-//! window; menu items sit at a fixed offset from the right-click.
+//! window; menu items are found on screen (`menu_above_red`).
 
 use std::time::Duration;
 
+use tuxflow_e2e::sshd::Host;
 use tuxflow_e2e::{App, E2e, Mcp, wait_for, wait_until};
 
 const T: Duration = Duration::from_secs(20);
@@ -55,13 +56,30 @@ const WINDOW: (u32, u32, u32, u32) = (0, 0, 1200, 800);
 /// The pane right of the sidebar, where forms open.
 const PANE: (u32, u32, u32, u32) = (310, 0, 880, 760);
 
-/// Right-click at (x, y), then the menu item `down` px below and 55 px
-/// right of it, waiting each time for what the click opens to be drawn.
-fn menu(app: &App, x: i16, y: i16, down: i16) {
-    let (ix, iy) = (x + 55, y + down);
-    let item = (ix as u32 - 40, iy as u32 - 8, 80, 16);
-    app.until_changed(item, "the context menu", || app.right_click(x, y));
-    app.until_changed(PANE, "the form", || app.click(ix, iy));
+/// Right-clicks (x, y) and picks the item `above` lines above the
+/// menu's red destructive item, its last ("Delete Command", "Remove
+/// Project"), waiting for the menu and then the form to be drawn. Lines
+/// are found on screen: CI's fonts space the items differently, and a
+/// fixed offset there landed on a neighbouring item.
+fn menu_above_red(app: &App, x: i16, y: i16, above: usize) {
+    let area = (x as u32, y as u32, 260, 440);
+    app.until_changed(area, "the context menu", || app.right_click(x, y));
+    let shot = app.capture();
+    // The text column only: left of it sits the sidebar row under the
+    // menu's corner, right of it that row's red stop button.
+    let column = (x as u32 + 6, y as u32, 150, 440);
+    let (rx, ry) = shot
+        .find(column, [241, 76, 76], 40, 10)
+        .expect("the menu's red item");
+    let ry = ry as u32;
+    let lines = shot.text_lines((column.0, column.1, column.2, ry + 12 - column.1), 120);
+    let red = lines
+        .iter()
+        .position(|&(top, bottom)| (top..=bottom).contains(&ry))
+        .unwrap_or_else(|| panic!("no text line at the red item ({ry}): {lines:?}"));
+    let (top, bottom) = lines[red.checked_sub(above).expect("an item that far up")];
+    let iy = ((top + bottom) / 2) as i16;
+    app.until_changed(PANE, "the form", || app.click(rx, iy));
 }
 
 /// Replaces a text field's contents: click, select all, type.
@@ -154,7 +172,8 @@ fn a_command_added_then_edited_through_the_forms() {
     // Edit Command from the row's menu (worker is the third row): a new
     // name and a new command line. The edit restarts it under the new
     // name; the old run ends.
-    menu(&app, 100, 189, 76);
+    // Edit Command, Copy Command, then the red Delete Command.
+    menu_above_red(&app, 100, 189, 2);
     fill(&app, 749, 243, "jobs");
     fill(&app, 749, 311, second.to_str().unwrap());
     app.shot("edit-command");
@@ -192,7 +211,8 @@ fn a_project_edited_through_its_form() {
 
     // Edit Project from the card's menu: rename it, switch test off and
     // the held-back lint on.
-    menu(&app, 100, 72, 235);
+    // … Edit Project, Copy Path, then the red Remove Project.
+    menu_above_red(&app, 100, 72, 2);
     fill(&app, 732, 111, "webshop");
     app.click(845, 433);
     app.click(845, 546);
@@ -220,4 +240,142 @@ fn a_project_edited_through_its_form() {
     });
     let mut mcp = app.mcp("webshop");
     wait_names(&mut mcp, &["dev", "lint"]);
+}
+
+/// An empty local project to add processes to, open in a fresh app.
+fn bare_project<'e>(e: &'e E2e, name: &str) -> (App<'e>, Mcp) {
+    let dir = e.root.join("p").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = e.launch(&[dir.to_str().unwrap()]);
+    let mcp = app.mcp(name);
+    (app, mcp)
+}
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn agents_added_through_the_form() {
+    let e = E2e::new("form-agents");
+    let r = e.root.display();
+    // Stands in for the CLI on PATH; records each run's arguments.
+    e.script(
+        "codex",
+        &format!("echo \"[$*]\" >> {r}/codex.args\necho codex ready\nexec sleep 100000"),
+    );
+    let helper = e.script(
+        "helper.sh",
+        &format!("touch {r}/helper.ran\necho helper ready\nexec sleep 100000"),
+    );
+    let (mut app, mut mcp) = bare_project(&e, "crew");
+    let runs = || {
+        e.read("codex.args")
+            .lines()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+
+    // The preset fills name and command: Add & Start as offered.
+    palette_new(&app, "Codex");
+    app.shot("codex-form");
+    app.click(590, 626);
+    wait_until("codex's run", T, || runs() == ["[]"]);
+    wait_names(&mut mcp, &["codex"]);
+
+    // A second one of the same preset is offered the next free name;
+    // its command line is the user's.
+    palette_new(&app, "Codex");
+    fill(&app, 750, 451, "codex --model e2e");
+    app.shot("codex-2-form");
+    app.click(590, 626);
+    wait_until("codex-2's run", T, || runs() == ["[]", "[--model e2e]"]);
+    wait_names(&mut mcp, &["codex", "codex-2"]);
+
+    // A custom agent: no preset, a name and command of the user's own.
+    palette_new(&app, "custom agent");
+    fill(&app, 750, 384, "helper");
+    fill(&app, 750, 451, helper.to_str().unwrap());
+    app.click(590, 626);
+    wait_until("helper's run", T, || e.path("helper.ran").exists());
+    wait_names(&mut mcp, &["codex", "codex-2", "helper"]);
+    for name in ["codex", "codex-2", "helper"] {
+        assert_eq!(mcp.category(name).as_deref(), Some("agent"), "{name}");
+        assert_eq!(mcp.status(name).unwrap().status, "Running", "{name}");
+    }
+    app.shot("added");
+    let toml = saved(&e);
+    assert!(toml.contains("codex --model e2e"), "{toml}");
+
+    assert!(app.close().success());
+    drop(app);
+    let app = e.launch(&[]);
+    let mut mcp = app.mcp("crew");
+    wait_names(&mut mcp, &["codex", "codex-2", "helper"]);
+    assert_eq!(mcp.category("codex-2").as_deref(), Some("agent"));
+}
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn an_ssh_connection_added_through_the_form() {
+    let e = E2e::new("form-ssh");
+    let Some(host) = Host::start(&e) else { return };
+    let (mut app, mut mcp) = bare_project(&e, "box");
+
+    // Pick the host from ~/.ssh/config (it fills host, user, port and
+    // key), name the row, auto-connect and auto-reconnect it.
+    palette_new(&app, "SSH");
+    app.until_changed(PANE, "the host list", || app.click(899, 180));
+    app.click(878, 227);
+    app.settle();
+    fill(&app, 750, 254, "box shell");
+    app.click(549, 566);
+    app.click(549, 596);
+    app.shot("ssh-form");
+    app.click(567, 631);
+
+    wait_names(&mut mcp, &["ssh"]);
+    assert_eq!(mcp.category("ssh").as_deref(), Some("ssh"));
+    let remote_home = host.home.display().to_string();
+    let echo = |app: &App, mcp: &mut Mcp, tag: &str| {
+        let want = format!("{tag}:{remote_home}");
+        wait_until("the remote shell to answer", T, || {
+            app.click(750, 400);
+            app.type_text(&format!("echo {tag}:$HOME\n"));
+            wait_for_quietly(T / 4, || mcp.logs("ssh").contains(&want))
+        });
+    };
+    echo(&app, &mut mcp, "FIRST");
+    app.shot("connected");
+
+    // The connection drops: auto-reconnect brings a new session up.
+    assert!(host.drop_connections() > 0);
+    wait_until("a reconnect", T, || {
+        mcp.status("ssh")
+            .is_some_and(|s| s.restart_count >= 1 && s.status == "Running")
+    });
+    echo(&app, &mut mcp, "AGAIN");
+
+    let toml = saved(&e);
+    assert!(toml.contains("box shell"), "{toml}");
+    assert!(toml.contains("ssh -p "), "{toml}");
+
+    // Auto-connect: the next launch connects without a click.
+    assert!(app.close().success());
+    drop(app);
+    let app = e.launch(&[]);
+    let mut mcp = app.mcp("box");
+    wait_until("the connection at launch", T, || {
+        mcp.status("ssh").is_some_and(|s| s.status == "Running")
+    });
+    echo(&app, &mut mcp, "LAUNCH");
+}
+
+/// Polls `f` for up to `limit` without panicking: the caller retries.
+fn wait_for_quietly(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let end = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
 }

@@ -172,13 +172,18 @@ impl Host {
 
         let user = Command::new("id").arg("-un").output().expect("id -un");
         let user = String::from_utf8_lossy(&user.stdout).trim().to_string();
+        // The host's own block, then the sandbox-wide options under
+        // `Host *`: a connection by address (what picking the alias in the
+        // Add SSH form makes) skips the host-key prompt too, and the app's
+        // config parser skips wildcard blocks, so its picker lists the
+        // alias alone.
         let config = e.home.join(".ssh/config");
         write(
             &config,
             &format!(
                 "Host {HOST}\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n\
                  \x20 IdentityFile {}\n  IdentitiesOnly yes\n\
-                 \x20 StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n\
+                 Host *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n\
                  \x20 GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n",
                 key.display()
             ),
@@ -208,11 +213,12 @@ impl Host {
 
     /// Runs `command` on the host through the sandbox's ssh wrapper.
     pub fn ssh(&self, e: &E2e, command: &str) -> String {
-        let out = Command::new(e.root.join("bin/ssh"))
-            .args(["-o", "BatchMode=yes", HOST, command])
-            .env("TUXFLOW_E2E_SANDBOX", &e.root)
-            .output()
-            .expect("ssh");
+        let out = crate::output(
+            Command::new(e.root.join("bin/ssh"))
+                .args(["-o", "BatchMode=yes", HOST, command])
+                .env("TUXFLOW_E2E_SANDBOX", &e.root),
+        )
+        .expect("ssh");
         assert!(
             out.status.success(),
             "ssh {command:?}: {}",
@@ -231,34 +237,57 @@ impl Host {
         if let Some(lib) = &self.tmux_lib {
             cmd.env("LD_LIBRARY_PATH", lib);
         }
-        let out = cmd.output().ok()?;
+        let out = crate::output(&mut cmd).ok()?;
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
     /// Drops every connection to the host at once — what a dead network
-    /// link does — by killing sshd's per-connection children. The
-    /// listener stays, so the app can reconnect.
+    /// link does — by killing sshd's per-connection processes: the
+    /// listener's children (`sshd: user [priv]`) AND their sshd children
+    /// (`sshd: user@pts/N`), which hold the socket and outlive a killed
+    /// monitor, reparented to init, leaving the connection up. The
+    /// sessions' own programs are left to notice the hang-up, as they
+    /// would; the listener stays, so the app can reconnect.
     pub fn drop_connections(&self) -> usize {
-        let parent = self.sshd.id();
-        let mut pids = Vec::new();
+        let mut procs = Vec::new();
         for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
             let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
                 continue;
             };
-            let ppid = stat
-                .rsplit_once(") ")
-                .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+            // `pid (comm) state ppid …`; comm stays "sshd" (or
+            // "sshd-session") under the retitled command line.
+            let Some((head, rest)) = stat.rsplit_once(") ") else {
+                continue;
+            };
+            let comm = head.split_once(" (").map_or("", |(_, c)| c).to_string();
+            let ppid = rest
+                .split_whitespace()
+                .nth(1)
                 .and_then(|p| p.parse::<u32>().ok());
-            if ppid == Some(parent) {
-                pids.push(entry.file_name().to_string_lossy().into_owned());
-            }
+            procs.push((pid, ppid, comm));
         }
+        let monitors: Vec<u32> = procs
+            .iter()
+            .filter(|(_, ppid, _)| *ppid == Some(self.sshd.id()))
+            .map(|(pid, ..)| *pid)
+            .collect();
+        let mut pids: Vec<String> = procs
+            .iter()
+            .filter(|(_, ppid, comm)| {
+                ppid.is_some_and(|p| monitors.contains(&p)) && comm.starts_with("sshd")
+            })
+            .map(|(pid, ..)| pid.to_string())
+            .collect();
+        pids.extend(monitors.iter().map(u32::to_string));
         if !pids.is_empty() {
             let _ = Command::new("kill").arg("-KILL").args(&pids).status();
         }
-        pids.len()
+        monitors.len()
     }
 }
 

@@ -53,6 +53,24 @@ pub fn wait_until(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
     wait_for(what, timeout, || f().then_some(()))
 }
 
+/// `cmd.output()`, retried while the program is "text file busy": a
+/// script this process just wrote can still be open for writing in a
+/// child another test thread forked meanwhile (it holds every fd until
+/// its exec), and running the script in that window fails with ETXTBSY.
+pub fn output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        match cmd.output() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < end =>
+            {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            result => return result,
+        }
+    }
+}
+
 pub fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -555,6 +573,11 @@ impl App<'_> {
         self.e
             .x
             .settle(Duration::from_millis(150), Duration::from_secs(2));
+    }
+
+    /// The window as it is now, without saving a screenshot.
+    pub fn capture(&self) -> x11::Image {
+        self.e.x.capture()
     }
 
     /// Runs `act`, then waits until `region` of the screen has changed

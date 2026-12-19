@@ -494,6 +494,32 @@ impl Image {
         (n >= min).then(|| ((sx / n as u64) as i16, (sy / n as u64) as i16))
     }
 
+    /// The lines of text in a rectangle, top to bottom, as (first, last)
+    /// pixel rows: runs of rows holding a pixel with a channel above
+    /// `min` — the brightest channel, so red text counts like white.
+    /// Tells menu items apart by what is drawn, not by a line height
+    /// that moves with the fonts.
+    pub fn text_lines(&self, (x, y, w, h): (u32, u32, u32, u32), min: u8) -> Vec<(u32, u32)> {
+        let mut lines = Vec::new();
+        let mut open: Option<u32> = None;
+        for yy in y..(y + h).min(self.height) {
+            let lit = (x..(x + w).min(self.width))
+                .any(|xx| self.pixel(xx, yy).into_iter().max().unwrap_or(0) > min);
+            match (lit, open) {
+                (true, None) => open = Some(yy),
+                (false, Some(top)) => {
+                    lines.push((top, yy - 1));
+                    open = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(top) = open {
+            lines.push((top, (y + h).min(self.height) - 1));
+        }
+        lines
+    }
+
     /// Whether a rectangle differs from the same one in `other`.
     pub fn differs(&self, other: &Image, (x, y, w, h): (u32, u32, u32, u32)) -> bool {
         (y..(y + h).min(self.height)).any(|yy| {

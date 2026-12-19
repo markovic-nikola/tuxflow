@@ -633,6 +633,9 @@ struct ProcessForm {
     /// message is a dead button, and taking the form down with everything
     /// typed in it is worse.
     error: Option<String>,
+    /// A scheduled task (its id) the agent being added starts with: the
+    /// task card's "Add agent", for a project that had none.
+    hand_task: Option<String>,
 }
 
 struct App {
@@ -1040,6 +1043,17 @@ enum Event {
     /// Open the schedule, on one project's tasks when given its id.
     OpenSchedule(Option<u64>),
     ScheduleMsg(schedule_view::Msg),
+    /// The host answered whether a stopped agent's session is alive there,
+    /// asked before starting it with a scheduled task (`hand_task`).
+    HandTaskChecked {
+        project: u64,
+        name: String,
+        /// The start-with-the-task command line, for when it is not.
+        command: String,
+        /// The task's title, for the toast.
+        title: String,
+        alive: bool,
+    },
     /// The schedule's look at the clock, every [`SCHEDULE_TICK`].
     ScheduleTick,
     ToggleSidebar,
@@ -2592,6 +2606,7 @@ impl App {
             editing: Some((project.id, index)),
             original_category: entry.config.category.clone(),
             error: None,
+            hand_task: None,
         });
         // The form panes are mutually exclusive, as GTK's modal dialogs
         // are — the main pane can only show one, and a form left standing
@@ -3221,41 +3236,43 @@ impl App {
                 }
             }
             Msg::Submit => {
-                let Some(editor) = &mut state.editor else {
+                if self.save_task_card().is_some()
+                    && let Some(state) = &mut self.schedule_ui
+                {
+                    state.editor = None;
+                }
+            }
+            Msg::Hand => return self.hand_task(false),
+            Msg::HandFresh => return self.hand_task(true),
+            Msg::AddAgent => {
+                let key = state.editor.as_ref().map(|e| e.project.clone());
+                let Some(id) = self.save_task_card() else {
+                    self.schedule_changed();
                     return Task::none();
                 };
-                match editor.checked(today) {
-                    // Refuse, but KEEP the card with the reason on it.
-                    Err(why) => editor.error = Some(why),
-                    Ok((date, time)) => {
-                        // A task deleted elsewhere while its card was open
-                        // is written back as a new one: the user just
-                        // said what it should be.
-                        let notes = editor.notes.text();
-                        let saved = editor.id.as_deref().is_some_and(|id| {
-                            self.schedule.edit(
-                                id,
-                                &editor.project,
-                                &editor.title,
-                                date,
-                                time,
-                                &notes,
-                            )
-                        });
-                        if !saved {
-                            self.schedule
-                                .add(&editor.project, &editor.title, date, time, &notes);
-                        }
-                        state.editor = None;
-                    }
+                self.schedule_changed();
+                let Some(project) = key
+                    .and_then(|key| self.projects.iter().find(|p| p.key() == key))
+                    .map(|p| p.id)
+                else {
+                    return Task::none();
+                };
+                let open = self.update(Event::OpenAddCommand {
+                    project,
+                    agent: true,
+                });
+                if let Some(form) = &mut self.add_command {
+                    form.hand_task = Some(id);
                 }
+                return open;
             }
             field @ (Msg::Title(_)
             | Msg::Notes(_)
             | Msg::Project(_)
             | Msg::Date(_)
             | Msg::Time(_)
-            | Msg::Quick(_)) => {
+            | Msg::Quick(_)
+            | Msg::Agent(_)) => {
                 if let Some(editor) = &mut state.editor {
                     editor.edit(field, today);
                 }
@@ -3263,6 +3280,191 @@ impl App {
         }
         self.schedule_changed();
         Task::none()
+    }
+
+    /// Save what the task card says — a new task, or the one it edits —
+    /// and return its id; on a refusal the card keeps the reason and this
+    /// returns `None`. The card stays up either way: Save closes it, a
+    /// hand-off may still need it.
+    fn save_task_card(&mut self) -> Option<String> {
+        let today = self.now_local.date();
+        let editor = self.schedule_ui.as_mut()?.editor.as_mut()?;
+        let (date, time) = match editor.checked(today) {
+            Ok(checked) => checked,
+            // Refuse, but KEEP the card with the reason on it.
+            Err(why) => {
+                editor.error = Some(why);
+                return None;
+            }
+        };
+        // A task deleted elsewhere while its card was open is written back
+        // as a new one: the user just said what it should be.
+        let notes = editor.notes.text();
+        let edited = editor.id.clone().filter(|id| {
+            self.schedule
+                .edit(id, &editor.project, &editor.title, date, time, &notes)
+        });
+        let id = edited.unwrap_or_else(|| {
+            self.schedule
+                .add(&editor.project, &editor.title, date, time, &notes)
+        });
+        // Saved now: a second Save or hand-off changes this task, never
+        // adds another.
+        editor.id = Some(id.clone());
+        Some(id)
+    }
+
+    /// The agent rows of a project as the task card offers them.
+    fn schedule_agents(&self, pidx: usize) -> Vec<schedule_view::Agent<'_>> {
+        self.projects[pidx]
+            .entries
+            .iter()
+            .filter(|e| e.config.category == ProcessCategory::Agent)
+            .map(|e| schedule_view::Agent {
+                name: &e.config.name,
+                label: e.label(),
+                state: match (e.is_running(), e.working) {
+                    (false, _) => schedule_view::AgentState::Stopped,
+                    (true, false) => schedule_view::AgentState::Idle,
+                    (true, true) => schedule_view::AgentState::Working,
+                },
+                takes_prompt: agents::takes_initial_prompt(&e.config.command),
+            })
+            .collect()
+    }
+
+    /// The task card's Send / Start with task (`fresh` = New
+    /// conversation): save the card, then give the task to the chosen
+    /// agent. A running agent gets it typed into its conversation the way
+    /// the composer sends (one bracketed paste, Enter after); a stopped one
+    /// — or a running one started over — gets it as the first message on
+    /// its command line, since keys typed while an agent draws its first
+    /// screen are lost. A stopped agent of a remote project may still have
+    /// a session on the host that no poll has adopted yet, and starting
+    /// would ATTACH it, dropping the command line: the host is asked first
+    /// (`Event::HandTaskChecked`).
+    fn hand_task(&mut self, fresh: bool) -> Task<Event> {
+        let Some(id) = self.save_task_card() else {
+            self.schedule_changed();
+            return Task::none();
+        };
+        self.schedule_changed();
+        let Some(editor) = self.schedule_ui.as_ref().and_then(|s| s.editor.as_ref()) else {
+            return Task::none();
+        };
+        let (key, picked) = (editor.project.clone(), editor.agent.clone());
+        let Some(pidx) = self.projects.iter().position(|p| p.key() == key) else {
+            return Task::none();
+        };
+        if !matches!(self.projects[pidx].phase, Phase::Ready) {
+            return Task::none();
+        }
+        let agents = self.schedule_agents(pidx);
+        let Some(name) =
+            schedule_view::chosen_agent(&agents, picked.as_deref()).map(|a| a.name.to_string())
+        else {
+            return Task::none();
+        };
+        let Some(index) = self.projects[pidx]
+            .entries
+            .iter()
+            .position(|e| e.config.name == name)
+        else {
+            return Task::none();
+        };
+        let Some(task) = self.schedule.tasks.get(&id) else {
+            return Task::none();
+        };
+        let prompt = tuxflow_core::mcp::tasks::agent_prompt(&id, task);
+        let title = task.title.clone();
+        let project = self.projects[pidx].id;
+        let entry = &self.projects[pidx].entries[index];
+
+        if entry.is_running() && !fresh {
+            let Some(term) = entry.term_id else {
+                return Task::none();
+            };
+            let run = entry.run_id;
+            let deliver = self.composer_deliver(
+                project,
+                term,
+                run,
+                std::collections::VecDeque::new(),
+                prompt,
+                false,
+            );
+            let shown = self.show_handed(pidx, index, &title);
+            return Task::batch([deliver, shown, self.focus_selected_terminal()]);
+        }
+        let Some(command) = agents::initial_prompt_command(&entry.config.command, &prompt) else {
+            if let Some(editor) = self.schedule_ui.as_mut().and_then(|s| s.editor.as_mut()) {
+                editor.error = Some(if prompt.len() > agents::PROMPT_ARG_MAX {
+                    "The task is too long to start an agent with. Start it from the sidebar, then send."
+                } else {
+                    "This agent cannot start with a task. Start it from the sidebar, then send."
+                });
+            }
+            return Task::none();
+        };
+        if entry.is_running() {
+            // New conversation: Resume's road — the stop marks the host's
+            // session to be killed before the new one is made.
+            self.stop(pidx, index);
+            return self.start_with_task(pidx, index, command, &title);
+        }
+        if let Some(host) = self.projects[pidx].location.host().map(String::from) {
+            if let Some(editor) = self.schedule_ui.as_mut().and_then(|s| s.editor.as_mut()) {
+                editor.checking = true;
+                editor.note = None;
+            }
+            let session = remote::remote_session_name(&key, &name);
+            return Task::perform(
+                tokio::task::spawn_blocking(move || {
+                    remote::list_live_sessions(&host).contains(&session)
+                }),
+                move |alive| Event::HandTaskChecked {
+                    project,
+                    name,
+                    command,
+                    title,
+                    // A host that cannot be asked has no session to lose.
+                    alive: alive.unwrap_or(false),
+                },
+            );
+        }
+        self.start_with_task(pidx, index, command, &title)
+    }
+
+    /// Start an agent on its one-run `command` (the task as its first
+    /// message), and show it.
+    fn start_with_task(
+        &mut self,
+        pidx: usize,
+        index: usize,
+        command: String,
+        title: &str,
+    ) -> Task<Event> {
+        self.projects[pidx].entries[index].command_override = Some(command);
+        let shown = self.show_handed(pidx, index, title);
+        // After selecting: the start's own task focuses the new terminal.
+        let start = self.start_fresh(pidx, index);
+        Task::batch([shown, start])
+    }
+
+    /// The schedule gives way to the agent the task went to, and a toast
+    /// says where it went.
+    fn show_handed(&mut self, pidx: usize, index: usize, title: &str) -> Task<Event> {
+        self.schedule_ui = None;
+        // Selected first: switching projects focuses the selected row.
+        self.projects[pidx].selected = index;
+        let git = self.activate_project(pidx);
+        let label = self.projects[pidx].entries[index].label().to_string();
+        let project = self.projects[pidx].id;
+        let toast = self.show_toast(Toast::task(
+            &format!("Task handed to {label}"),
+            title.to_string(),
+        ));
+        Task::batch([git, toast, Self::reveal_later(project)])
     }
 
     fn open_git_changes(&mut self) -> Task<Event> {
@@ -5808,6 +6010,49 @@ impl App {
                 self.open_schedule(filter)
             }
             Event::ScheduleMsg(msg) => self.handle_schedule(msg),
+            Event::HandTaskChecked {
+                project,
+                name,
+                command,
+                title,
+                alive,
+            } => {
+                let editor = self.schedule_ui.as_mut().and_then(|s| s.editor.as_mut());
+                let card_up = editor.is_some();
+                if let Some(editor) = editor {
+                    editor.checking = false;
+                }
+                let Some((pidx, index)) = self.entry_by_name(project, &name) else {
+                    return Task::none();
+                };
+                // The session poll may have adopted it while the host was
+                // being asked: that is the same answer.
+                let running = self.projects[pidx].entries[index].is_running();
+                if !alive && !running {
+                    return self.start_with_task(pidx, index, command, &title);
+                }
+                if !running {
+                    self.adopt(pidx, index);
+                }
+                // Attached, not handed: what the agent is doing there is
+                // the user's to look at before a task lands in it.
+                if card_up {
+                    if let Some(editor) = self.schedule_ui.as_mut().and_then(|s| s.editor.as_mut())
+                    {
+                        editor.agent = Some(name);
+                        editor.note = Some(
+                            "It was already running on the host and is attached now. \
+                             Send the task to it, or start a new conversation.",
+                        );
+                    }
+                    return Task::none();
+                }
+                let label = self.projects[pidx].entries[index].label().to_string();
+                self.show_toast(Toast::task(
+                    &format!("{label} was already running"),
+                    String::from("Attached it; the task was not sent."),
+                ))
+            }
             Event::ScheduleTick => {
                 self.schedule_changed();
                 // A sync tool wrote the file: tasks added on another
@@ -7520,6 +7765,7 @@ impl App {
                         ProcessCategory::Command
                     },
                     error: None,
+                    hand_task: None,
                 });
                 // Mutually exclusive with the other form panes (see
                 // `open_edit_form`).
@@ -7782,10 +8028,31 @@ impl App {
                 // overrides same-named detection, like the GTK dialogs.
                 let key = self.projects[pidx].key();
                 self.saved.add_custom_command(&key, config.clone());
+                // Added from a task card: its first message is the task.
+                let handed = form
+                    .hand_task
+                    .as_deref()
+                    .and_then(|id| Some((id, self.schedule.tasks.get(id)?)))
+                    .filter(|(_, task)| task.project == key)
+                    .and_then(|(id, task)| {
+                        let prompt = tuxflow_core::mcp::tasks::agent_prompt(id, task);
+                        Some((
+                            agents::initial_prompt_command(&config.command, &prompt)?,
+                            task.title.clone(),
+                        ))
+                    });
                 self.projects[pidx].entries.push(ProcessEntry::new(config));
                 let index = self.projects[pidx].entries.len() - 1;
+                let toast = match handed {
+                    Some((command, title)) => {
+                        self.projects[pidx].entries[index].command_override = Some(command);
+                        let label = self.projects[pidx].entries[index].label().to_string();
+                        self.show_toast(Toast::task(&format!("Task handed to {label}"), title))
+                    }
+                    None => Task::none(),
+                };
                 let start = self.start_fresh(pidx, index);
-                Task::batch([start, Self::reveal_later(self.projects[pidx].id)])
+                Task::batch([start, toast, Self::reveal_later(self.projects[pidx].id)])
             }
             Event::Terminal(iced_term::Event::BackendCall(term_id, cmd)) => {
                 let Some((pidx, index)) = self.entry_for_term(term_id) else {
@@ -9724,11 +9991,14 @@ impl App {
             let projects = self
                 .projects
                 .iter()
-                .map(|p| schedule_view::Project {
+                .enumerate()
+                .map(|(pidx, p)| schedule_view::Project {
                     key: p.key(),
                     name: &p.name,
                     icon: p.icon.as_deref(),
                     remote: p.location.is_remote(),
+                    ready: matches!(p.phase, Phase::Ready),
+                    agents: self.schedule_agents(pidx),
                 })
                 .collect();
             return schedule_view::view(state, &self.schedule, projects, self.now_local)

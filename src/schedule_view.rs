@@ -26,6 +26,45 @@ pub struct Project<'a> {
     pub name: &'a str,
     pub icon: Option<&'a Path>,
     pub remote: bool,
+    /// Loaded and reachable: its agents can be started or written to.
+    pub ready: bool,
+    /// Its agent rows, in sidebar order — whom a task can be handed to.
+    pub agents: Vec<Agent<'a>>,
+}
+
+/// An agent row of an open project, as the task card offers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Agent<'a> {
+    /// The process name: stable, what the hand-off names.
+    pub name: &'a str,
+    /// What the sidebar shows for it.
+    pub label: &'a str,
+    pub state: AgentState,
+    /// It can start with a first message (core `initial_prompt_command`):
+    /// Aider, or a command line with shell plumbing, cannot.
+    pub takes_prompt: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    Stopped,
+    Idle,
+    Working,
+}
+
+/// The agent a task goes to when the user has not picked one: an idle
+/// running one first (it can take the task now), then a busy one, then
+/// whichever is listed first. The handler asks the same question, so the
+/// card and the hand-off cannot disagree.
+pub fn chosen_agent<'b, 'a>(
+    agents: &'b [Agent<'a>],
+    picked: Option<&str>,
+) -> Option<&'b Agent<'a>> {
+    picked
+        .and_then(|name| agents.iter().find(|agent| agent.name == name))
+        .or_else(|| agents.iter().find(|a| a.state == AgentState::Idle))
+        .or_else(|| agents.iter().find(|a| a.state == AgentState::Working))
+        .or_else(|| agents.first())
 }
 
 #[derive(Debug, Default)]
@@ -51,6 +90,15 @@ pub struct Editor {
     pub time: String,
     /// Why the last Save was refused.
     pub error: Option<&'static str>,
+    /// The agent picked to hand the task to (its process name); `None`
+    /// takes [`chosen_agent`]'s pick.
+    pub agent: Option<String>,
+    /// A hand-off is waiting on the host's answer: is the agent's session
+    /// still alive there? The buttons rest until it comes.
+    pub checking: bool,
+    /// Said under the agent row after a hand-off that could not finish in
+    /// one step (a session found running on the host).
+    pub note: Option<&'static str>,
 }
 
 impl Editor {
@@ -63,6 +111,9 @@ impl Editor {
             date: String::new(),
             time: String::new(),
             error: None,
+            agent: None,
+            checking: false,
+            note: None,
         }
     }
 
@@ -77,6 +128,9 @@ impl Editor {
                 .map_or_else(|| task.date.clone(), due::editable_date),
             time: task.time.clone().unwrap_or_default(),
             error: None,
+            agent: None,
+            checking: false,
+            note: None,
         }
     }
 
@@ -93,7 +147,15 @@ impl Editor {
                     return;
                 }
             }
-            Msg::Project(choice) => self.project = choice.key,
+            Msg::Project(choice) => {
+                self.project = choice.key;
+                self.agent = None;
+                self.note = None;
+            }
+            Msg::Agent(choice) => {
+                self.agent = Some(choice.name);
+                self.note = None;
+            }
             Msg::Date(value) => self.date = value,
             Msg::Time(value) => self.time = value,
             Msg::Quick(days) => {
@@ -164,6 +226,44 @@ pub enum Msg {
     Submit,
     Delete,
     CancelEdit,
+    /// Pick the agent the task goes to.
+    Agent(AgentChoice),
+    /// Save, then hand the task to the chosen agent: into its running
+    /// conversation, or as the first message of a run it starts.
+    Hand,
+    /// Save, then start the chosen agent over with the task as its first
+    /// message, ending the conversation it has.
+    HandFresh,
+    /// The project has no agent: save, then raise the form that adds one,
+    /// which starts it with the task.
+    AddAgent,
+}
+
+/// An agent as the card's picker lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentChoice {
+    pub name: String,
+    shown: String,
+}
+
+impl std::fmt::Display for AgentChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.shown)
+    }
+}
+
+impl AgentChoice {
+    fn of(agent: &Agent) -> Self {
+        let state = match agent.state {
+            AgentState::Stopped => "stopped",
+            AgentState::Idle => "idle",
+            AgentState::Working => "working",
+        };
+        Self {
+            name: agent.name.to_string(),
+            shown: format!("{} \u{b7} {state}", agent.label),
+        }
+    }
 }
 
 const WHEN_W: f32 = 128.0;
@@ -440,6 +540,10 @@ fn editor_card<'a>(
     ]
     .spacing(14)
     .width(400);
+    // Only a project open here has agents to hand the task to.
+    if let Some(project) = projects.iter().find(|p| p.key == editor.project) {
+        card = card.push(column![caption("Agent"), agent_row(editor, project, accent)].spacing(6));
+    }
     if let Some(error) = editor.error {
         card = card.push(text(error).size(12).color(CRASHED));
     }
@@ -474,6 +578,68 @@ fn editor_card<'a>(
         .padding(24)
         .style(theme::form_card)
         .into()
+}
+
+/// The card's "Agent" row: whom the task goes to and how, with a line
+/// saying what the button will do — sending into a running conversation
+/// and starting one read alike otherwise.
+fn agent_row<'a>(
+    editor: &'a Editor,
+    project: &Project<'a>,
+    accent: iced::Color,
+) -> Element<'a, Msg> {
+    let free = project.ready && !editor.checking;
+    let hint = |line: &'static str| text(line).size(11.5).color(pal().dim);
+    let action = |label: &'static str, msg: Option<Msg>| {
+        button(text(label).size(12))
+            .padding([7, 14])
+            .style(theme::pill_button(accent))
+            .on_press_maybe(msg)
+    };
+    let Some(agent) = chosen_agent(&project.agents, editor.agent.as_deref()) else {
+        return row![
+            hint("No agent in this project yet."),
+            iced::widget::space::horizontal(),
+            action("Add agent", free.then_some(Msg::AddAgent)),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+        .into();
+    };
+    let choices: Vec<AgentChoice> = project.agents.iter().map(AgentChoice::of).collect();
+    let mut buttons = row![
+        pick_list(choices, Some(AgentChoice::of(agent)), Msg::Agent)
+            .text_size(13)
+            .padding([7, 12])
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+    let running = agent.state != AgentState::Stopped;
+    if running {
+        buttons = buttons.push(action(
+            "New conversation",
+            (free && agent.takes_prompt).then_some(Msg::HandFresh),
+        ));
+    }
+    buttons = buttons.push(action(
+        if running { "Send" } else { "Start with task" },
+        (free && (running || agent.takes_prompt)).then_some(Msg::Hand),
+    ));
+    let line = match editor.note {
+        Some(note) => note,
+        None if editor.checking => "Asking the host whether it is already running\u{2026}",
+        None if !project.ready => "The project is not connected.",
+        None => match agent.state {
+            AgentState::Stopped if !agent.takes_prompt => {
+                "It cannot start with a task. Start it from the sidebar, then send."
+            }
+            AgentState::Stopped => "Starts it with the task as its first message.",
+            AgentState::Idle => "Types the task into its conversation.",
+            AgentState::Working => "It is working; the task joins its conversation.",
+        },
+    };
+    column![buttons, hint(line)].spacing(6).into()
 }
 
 fn project_name<'a>(projects: &[Project<'a>], key: &'a str) -> &'a str {
@@ -712,6 +878,59 @@ fn task_row<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_goes_to_the_picked_agent_else_the_one_free_to_take_it() {
+        let agent = |name, state| Agent {
+            name,
+            label: name,
+            state,
+            takes_prompt: true,
+        };
+        let agents = [
+            agent("claude", AgentState::Stopped),
+            agent("codex", AgentState::Working),
+            agent("claude-2", AgentState::Idle),
+        ];
+        let name = |picked| chosen_agent(&agents, picked).map(|a| a.name);
+        assert_eq!(name(None), Some("claude-2"), "idle first");
+        assert_eq!(name(Some("claude")), Some("claude"));
+        // A pick that is gone (renamed, removed) falls back to the rule.
+        assert_eq!(name(Some("gone")), Some("claude-2"));
+        assert_eq!(
+            chosen_agent(&agents[..2], None).map(|a| a.name),
+            Some("codex")
+        );
+        assert_eq!(
+            chosen_agent(&agents[..1], None).map(|a| a.name),
+            Some("claude")
+        );
+        assert_eq!(chosen_agent(&[], Some("claude")), None);
+    }
+
+    #[test]
+    fn changing_the_project_forgets_the_agent_picked_for_the_last_one() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let mut editor = Editor::new(String::from("/a"));
+        editor.edit(
+            Msg::Agent(AgentChoice::of(&Agent {
+                name: "codex",
+                label: "codex",
+                state: AgentState::Idle,
+                takes_prompt: true,
+            })),
+            today,
+        );
+        assert_eq!(editor.agent.as_deref(), Some("codex"));
+        editor.edit(
+            Msg::Project(Choice {
+                key: String::from("/b"),
+                name: String::from("b"),
+            }),
+            today,
+        );
+        assert_eq!(editor.agent, None);
+    }
 
     #[test]
     fn the_summary_names_only_what_there_is() {

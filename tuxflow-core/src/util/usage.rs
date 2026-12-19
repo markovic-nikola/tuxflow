@@ -318,8 +318,9 @@ pub struct Reading {
 /// plumbing in it, where an argument appended at the end would land on
 /// whatever the line ends with.
 pub fn with_status_line(command: &str) -> String {
-    let plain = !command.contains(['|', ';', '&', '<', '>', '\n']);
-    if !plain || AgentKind::from_command(command) != AgentKind::Claude {
+    if crate::util::agents::has_shell_plumbing(command)
+        || AgentKind::from_command(command) != AgentKind::Claude
+    {
         return command.to_string();
     }
     let settings = serde_json::json!({
@@ -880,6 +881,8 @@ mod tests {
     fn only_a_plain_claude_command_gets_the_status_line() {
         assert!(with_status_line("claude").starts_with("claude --settings '"));
         assert!(with_status_line("/opt/bin/cc --continue").contains(" --settings "));
+        // A first message on the line is quoted, whatever it says.
+        assert!(with_status_line("claude 'a; b\nc'").contains(" --settings "));
         for untouched in [
             "codex",
             "opencode",

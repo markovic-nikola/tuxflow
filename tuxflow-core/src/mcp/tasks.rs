@@ -10,7 +10,7 @@
 use rmcp::schemars;
 use serde::Serialize;
 
-use crate::config::schedule::Schedule;
+use crate::config::schedule::{Schedule, Task};
 use crate::util::due::{self, DATE_FORMAT, NaiveDateTime, TIME_FORMAT};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
@@ -138,10 +138,50 @@ pub fn complete(schedule: &mut Schedule, project: &str, id: &str) -> Result<Stri
     Ok(title)
 }
 
+/// What an agent is handed when the user sends it a task from the
+/// schedule: the title, the notes, and the id with the way to tick it off,
+/// so the agenda clears itself when the work is done. The tool is named
+/// conditionally — an agent without TuxFlow's MCP server still gets a
+/// task it can do, and a sentence it can ignore.
+pub fn agent_prompt(id: &str, task: &Task) -> String {
+    let mut prompt = task.title.trim().to_string();
+    if let Some(notes) = task
+        .notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        prompt.push_str("\n\n");
+        prompt.push_str(notes);
+    }
+    prompt.push_str(&format!(
+        "\n\n(This is task {id} from the user's TuxFlow schedule. When it is done, \
+         tick it off with the complete_task tool and that id, if you have it.)"
+    ));
+    prompt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::util::due::{NaiveDate, NaiveTime};
+
+    #[test]
+    fn a_handed_task_carries_its_notes_and_how_to_close_it() {
+        let mut task = Task {
+            title: String::from(" Ship the release "),
+            ..Task::default()
+        };
+        assert_eq!(
+            agent_prompt("17", &task),
+            "Ship the release\n\n(This is task 17 from the user's TuxFlow schedule. When it \
+             is done, tick it off with the complete_task tool and that id, if you have it.)"
+        );
+        task.notes = Some(String::from("Tag it\nthen bump AUR\n"));
+        assert!(
+            agent_prompt("17", &task).starts_with("Ship the release\n\nTag it\nthen bump AUR\n\n(")
+        );
+    }
 
     fn now() -> NaiveDateTime {
         NaiveDate::from_ymd_opt(2026, 12, 10)

@@ -20,6 +20,7 @@ mod keys;
 mod mcp;
 mod notify;
 mod processes;
+mod reveal;
 mod schedule_view;
 mod scheme;
 mod settings_ui;
@@ -158,6 +159,11 @@ const SIDEBAR_CATEGORIES: [ProcessCategory; 4] = [
 
 /// How many processes the digit switcher can reach — Ctrl+1..9.
 const SWITCH_SLOTS: usize = 9;
+
+/// The id of a project's card in the sidebar list (see `RevealProject`).
+fn sidebar_card_id(project: u64) -> iced::widget::Id {
+    iced::widget::Id::from(format!("sidebar-project-{project}"))
+}
 
 /// Entry indices of one project's rows in the order the sidebar draws
 /// them: grouped by category, each keeping its saved order.
@@ -1095,6 +1101,10 @@ enum Event {
     StartAll(u64),
     RestartAll(u64),
     StopAll(u64),
+    /// Scroll the sidebar so the project's card is in view — sent after a
+    /// start the user asked for, one update later so the recent-first
+    /// reorder (top of `update`) has already moved the card.
+    RevealProject(u64),
     /// Pointer entered/left a sidebar row (index None = project header).
     RowEnter {
         project: u64,
@@ -2360,6 +2370,14 @@ impl App {
         }
     }
 
+    /// Bring a project the user just started into view in the sidebar
+    /// (see [`Event::RevealProject`]). Only for starts the user asked for:
+    /// a crash restart, a file-watch restart or a phone-started session
+    /// must not move the list under someone reading it.
+    fn reveal_later(project: u64) -> Task<Event> {
+        Task::done(Event::RevealProject(project))
+    }
+
     /// Manual start: forgives past failures, cancels pending timers, arms
     /// the one-shot auto-open. NO last_used stamp here — recency is stamped
     /// on running-tier FLIPS by `refresh_recent_order` (GTK parity). A
@@ -2528,7 +2546,8 @@ impl App {
                 self.projects[pidx].entries.push(ProcessEntry::new(config));
                 let index = self.projects[pidx].entries.len() - 1;
                 if auto_connect {
-                    self.start_fresh(pidx, index)
+                    let start = self.start_fresh(pidx, index);
+                    Task::batch([start, Self::reveal_later(form.project)])
                 } else {
                     self.projects[pidx].selected = index;
                     Task::none()
@@ -6006,7 +6025,11 @@ impl App {
                 if self.projects[pidx].entries[index].is_running() {
                     self.stop(pidx, index);
                 }
-                self.start_fresh(pidx, index)
+                let start = self.start_fresh(pidx, index);
+                Task::batch([start, Self::reveal_later(project)])
+            }
+            Event::RevealProject(project) => {
+                reveal::reveal(self.sidebar_scroll.clone(), sidebar_card_id(project))
             }
             Event::Stop { project, index } => {
                 if let Some(pidx) = self.project_index(project) {
@@ -6030,6 +6053,9 @@ impl App {
                         }
                         tasks.push(self.start_fresh(pidx, index));
                     }
+                }
+                if !tasks.is_empty() {
+                    tasks.push(Self::reveal_later(project));
                 }
                 Task::batch(tasks)
             }
@@ -6266,7 +6292,8 @@ impl App {
                     if self.projects[pidx].entries[index].is_running() {
                         self.stop(pidx, index);
                     }
-                    self.start_fresh(pidx, index)
+                    let start = self.start_fresh(pidx, index);
+                    Task::batch([start, Self::reveal_later(project)])
                 }
             }
             Event::ResumeAgentAt {
@@ -6292,7 +6319,8 @@ impl App {
                 self.projects[pidx].entries[index].command_override = Some(resume);
                 self.projects[pidx].selected = index;
                 self.active = pidx;
-                self.start_fresh(pidx, index)
+                let start = self.start_fresh(pidx, index);
+                Task::batch([start, Self::reveal_later(project)])
             }
             Event::EditProcessAt { project, index } => {
                 if let Some(pidx) = self.project_index(project) {
@@ -7746,7 +7774,8 @@ impl App {
                 self.saved.add_custom_command(&key, config.clone());
                 self.projects[pidx].entries.push(ProcessEntry::new(config));
                 let index = self.projects[pidx].entries.len() - 1;
-                self.start_fresh(pidx, index)
+                let start = self.start_fresh(pidx, index);
+                Task::batch([start, Self::reveal_later(self.projects[pidx].id)])
             }
             Event::Terminal(iced_term::Event::BackendCall(term_id, cmd)) => {
                 let Some((pidx, index)) = self.entry_for_term(term_id) else {
@@ -8961,7 +8990,12 @@ impl App {
         let mut col = column![].spacing(10).padding([12, 10]);
         for pidx in self.shown_projects() {
             let project = &self.projects[pidx];
-            col = col.push(self.view_project_block(pidx, project, filter, &targets));
+            // Always wrapped (an id costs no tree state): `RevealProject`
+            // finds the card's bounds by it.
+            col = col.push(
+                container(self.view_project_block(pidx, project, filter, &targets))
+                    .id(sidebar_card_id(project.id)),
+            );
         }
 
         let mut inner = column![

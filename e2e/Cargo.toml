@@ -1,0 +1,19 @@
+# End-to-end tests: the RELEASE `tuxflow` binary under a private Xvfb,
+# driven through XTest and read back over its own MCP socket. Not run by a
+# plain `cargo test` (every test is #[ignore]); `scripts/e2e.sh` builds the
+# binaries and runs them. A package of its own so x11rb's `xtest` feature
+# never unifies into the app's build: the binary under test is the one
+# `cargo build --release` makes, byte for byte.
+[package]
+name = "tuxflow-e2e"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Pure-Rust X11 client (already in the tree through winit/arboard): XTest
+# input, window lookup, screenshots. No libX11/libXtst headers needed.
+x11rb = { version = "0.13", default-features = false, features = ["xtest"] }
+png = "0.18"
+serde_json = "1"

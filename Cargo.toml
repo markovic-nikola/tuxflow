@@ -1,5 +1,5 @@
 [workspace]
-members = ["tuxflow-core", "vendor/iced_term"]
+members = ["tuxflow-core", "vendor/iced_term", "e2e"]
 # The spike is a frozen record with its own lockfile; it consumes
 # vendor/iced_term as an external path dep.
 exclude = ["spike"]

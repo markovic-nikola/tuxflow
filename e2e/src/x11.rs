@@ -1,0 +1,392 @@
+//! A private X server and the hands that work it: XTest keys and clicks,
+//! window lookup by pid, screenshots.
+//!
+//! Every input goes through XTest on THIS connection to a standalone
+//! `Xvfb` the harness started. There is no window manager, so nothing
+//! gives the app focus on its own: `focus` calls `XSetInputFocus` on its
+//! toplevel before every input, or the keys land nowhere and the test
+//! reads as "the app ignored me".
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::{
+    self, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, ImageFormat, InputFocus,
+    MapState, Window,
+};
+use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::rust_connection::RustConnection;
+
+/// The screen every test sees. The app's window is seeded at 1200x800
+/// (state.toml), and with no WM it sits at 0,0, so screenshot pixels are
+/// click coordinates.
+pub const SCREEN_W: u16 = 1280;
+pub const SCREEN_H: u16 = 860;
+
+pub struct Display {
+    xvfb: Child,
+    pub name: String,
+    conn: RustConnection,
+    root: Window,
+    /// keysym → (keycode, needs Shift).
+    keymap: HashMap<u32, (u8, bool)>,
+}
+
+impl Display {
+    /// Start `Xvfb` on the first free display (`-displayfd` picks it and
+    /// tells us which), and connect.
+    pub fn start() -> Display {
+        let mut xvfb = Command::new("Xvfb")
+            .args(["-displayfd", "1", "-nolisten", "tcp", "-screen", "0"])
+            .arg(format!("{SCREEN_W}x{SCREEN_H}x24"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("Xvfb not found — install xvfb");
+        let mut line = String::new();
+        BufReader::new(xvfb.stdout.take().unwrap())
+            .read_line(&mut line)
+            .expect("Xvfb printed no display number");
+        let num: u32 = line
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("Xvfb said {line:?}"));
+        let name = format!(":{num}");
+        let (conn, screen) = x11rb::connect(Some(&name)).expect("connect to Xvfb");
+        let setup = conn.setup();
+        let root = setup.roots[screen].root;
+        let (min, max) = (setup.min_keycode, setup.max_keycode);
+        let map = conn
+            .get_keyboard_mapping(min, max - min + 1)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let per = map.keysyms_per_keycode as usize;
+        let mut keymap = HashMap::new();
+        for (i, syms) in map.keysyms.chunks(per).enumerate() {
+            let code = min + i as u8;
+            if let Some(&s) = syms.first()
+                && s != 0
+            {
+                keymap.entry(s).or_insert((code, false));
+            }
+            if let Some(&s) = syms.get(1)
+                && s != 0
+            {
+                keymap.entry(s).or_insert((code, true));
+            }
+        }
+        Display {
+            xvfb,
+            name,
+            conn,
+            root,
+            keymap,
+        }
+    }
+
+    fn atom(&self, name: &str) -> u32 {
+        self.conn
+            .intern_atom(false, name.as_bytes())
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom
+    }
+
+    /// The mapped toplevel whose `_NET_WM_PID` is `pid`.
+    pub fn window_of(&self, pid: u32) -> Option<Window> {
+        let net_wm_pid = self.atom("_NET_WM_PID");
+        let tree = self.conn.query_tree(self.root).ok()?.reply().ok()?;
+        tree.children.into_iter().find(|&w| {
+            let viewable = self
+                .conn
+                .get_window_attributes(w)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|a| a.map_state == MapState::VIEWABLE);
+            viewable
+                && self
+                    .conn
+                    .get_property(false, w, net_wm_pid, AtomEnum::CARDINAL, 0, 1)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .and_then(|r| r.value32().and_then(|mut v| v.next()))
+                    == Some(pid)
+        })
+    }
+
+    /// How many mapped toplevels carry a `_NET_WM_PID` at all — the
+    /// single-instance check counts app windows with it.
+    pub fn app_windows(&self) -> usize {
+        let net_wm_pid = self.atom("_NET_WM_PID");
+        let Ok(tree) = self.conn.query_tree(self.root).unwrap().reply() else {
+            return 0;
+        };
+        tree.children
+            .into_iter()
+            .filter(|&w| {
+                self.conn
+                    .get_window_attributes(w)
+                    .unwrap()
+                    .reply()
+                    .is_ok_and(|a| a.map_state == MapState::VIEWABLE)
+                    && self
+                        .conn
+                        .get_property(false, w, net_wm_pid, AtomEnum::CARDINAL, 0, 1)
+                        .unwrap()
+                        .reply()
+                        .is_ok_and(|r| r.value_len > 0)
+            })
+            .count()
+    }
+
+    /// The window's title (`_NET_WM_NAME`), which the app keeps as
+    /// `TuxFlow - <project>: <selected process>`.
+    pub fn title(&self, w: Window) -> String {
+        let utf8 = self.atom("UTF8_STRING");
+        let name = self.atom("_NET_WM_NAME");
+        self.conn
+            .get_property(false, w, name, utf8, 0, 1024)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| String::from_utf8_lossy(&r.value).into_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn geometry(&self, w: Window) -> (i16, i16, u16, u16) {
+        let g = self.conn.get_geometry(w).unwrap().reply().unwrap();
+        (g.x, g.y, g.width, g.height)
+    }
+
+    /// One round trip: every request before it has been processed.
+    fn sync(&self) {
+        let _ = self.conn.get_input_focus().unwrap().reply();
+    }
+
+    pub fn focus(&self, w: Window) {
+        self.conn
+            .set_input_focus(InputFocus::PARENT, w, x11rb::CURRENT_TIME)
+            .unwrap();
+        self.sync();
+    }
+
+    fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) {
+        self.conn
+            .xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, self.root, x, y, 0)
+            .unwrap();
+    }
+
+    fn keycode(&self, keysym: u32) -> (u8, bool) {
+        *self
+            .keymap
+            .get(&keysym)
+            .unwrap_or_else(|| panic!("no keycode for keysym {keysym:#x}"))
+    }
+
+    fn press_release(&self, keysyms: &[u32]) {
+        let mut codes = Vec::new();
+        for &k in keysyms {
+            let (code, shift) = self.keycode(k);
+            if shift && !keysyms.contains(&SHIFT_L) {
+                codes.push(self.keycode(SHIFT_L).0);
+            }
+            codes.push(code);
+        }
+        for &c in &codes {
+            self.fake(xproto::KEY_PRESS_EVENT, c, 0, 0);
+        }
+        for &c in codes.iter().rev() {
+            self.fake(xproto::KEY_RELEASE_EVENT, c, 0, 0);
+        }
+        self.sync();
+        // Give winit a beat to read each key before the next one: a burst
+        // arrives fine, but a chord's release racing the next press has
+        // shown up as a stuck modifier.
+        std::thread::sleep(Duration::from_millis(12));
+    }
+
+    /// A chord in the app's own spelling: `Ctrl+Alt+S`, `Ctrl+,`,
+    /// `Shift+Return`, `Escape`.
+    pub fn chord(&self, chord: &str) {
+        let parts: Vec<&str> = match chord.strip_suffix("++") {
+            Some(mods) => mods.split('+').chain(["+"]).collect(),
+            None => chord.split('+').collect(),
+        };
+        let syms: Vec<u32> = parts.into_iter().map(keysym_named).collect();
+        self.press_release(&syms);
+    }
+
+    /// Types `text` key by key (`\n` is Return).
+    pub fn type_text(&self, text: &str) {
+        for ch in text.chars() {
+            let sym = match ch {
+                '\n' => RETURN,
+                c if (' '..='~').contains(&c) => c as u32,
+                c => panic!("type_text: no keysym for {c:?}"),
+            };
+            self.press_release(&[sym]);
+        }
+    }
+
+    pub fn move_to(&self, x: i16, y: i16) {
+        self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x, y);
+        self.sync();
+    }
+
+    pub fn click(&self, x: i16, y: i16) {
+        self.button(1, x, y);
+    }
+
+    pub fn right_click(&self, x: i16, y: i16) {
+        self.button(3, x, y);
+    }
+
+    fn button(&self, button: u8, x: i16, y: i16) {
+        self.move_to(x, y);
+        std::thread::sleep(Duration::from_millis(30));
+        self.fake(xproto::BUTTON_PRESS_EVENT, button, 0, 0);
+        self.sync();
+        std::thread::sleep(Duration::from_millis(30));
+        self.fake(xproto::BUTTON_RELEASE_EVENT, button, 0, 0);
+        self.sync();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    /// The app's real close path (`WM_DELETE_WINDOW`), not a signal.
+    pub fn close(&self, w: Window) {
+        let protocols = self.atom("WM_PROTOCOLS");
+        let delete = self.atom("WM_DELETE_WINDOW");
+        let ev = ClientMessageEvent::new(32, w, protocols, [delete, 0, 0, 0, 0]);
+        let _ = self.conn.send_event(false, w, EventMask::NO_EVENT, ev);
+        self.sync();
+    }
+
+    /// The whole screen as packed RGB.
+    pub fn capture(&self) -> Image {
+        let img = self
+            .conn
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                self.root,
+                0,
+                0,
+                SCREEN_W,
+                SCREEN_H,
+                !0,
+            )
+            .unwrap()
+            .reply()
+            .unwrap();
+        let rgb = img
+            .data
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0]])
+            .collect();
+        Image {
+            width: SCREEN_W as u32,
+            height: SCREEN_H as u32,
+            rgb,
+        }
+    }
+
+    /// Waits until the screen stops changing (two captures `quiet` apart
+    /// are equal), up to `limit`. Animations end; the cursor blink is
+    /// the one thing that never does, hence the limit.
+    pub fn settle(&self, quiet: Duration, limit: Duration) -> Image {
+        let deadline = Instant::now() + limit;
+        let mut last = self.capture();
+        loop {
+            std::thread::sleep(quiet);
+            let now = self.capture();
+            if now.rgb == last.rgb || Instant::now() > deadline {
+                return now;
+            }
+            last = now;
+        }
+    }
+}
+
+impl Drop for Display {
+    fn drop(&mut self) {
+        let _ = self.xvfb.kill();
+        let _ = self.xvfb.wait();
+    }
+}
+
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+impl Image {
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * self.width + x) * 3) as usize;
+        [self.rgb[i], self.rgb[i + 1], self.rgb[i + 2]]
+    }
+
+    /// Mean luminance (0–255) of a rectangle.
+    pub fn luma(&self, x: u32, y: u32, w: u32, h: u32) -> f64 {
+        let mut sum = 0.0;
+        for yy in y..y + h {
+            for xx in x..x + w {
+                let [r, g, b] = self.pixel(xx, yy);
+                sum += 0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64;
+            }
+        }
+        sum / (w * h) as f64
+    }
+
+    pub fn save(&self, path: &Path) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&self.rgb)
+            .unwrap();
+    }
+}
+
+const SHIFT_L: u32 = 0xffe1;
+const RETURN: u32 = 0xff0d;
+
+fn keysym_named(name: &str) -> u32 {
+    match name {
+        "Ctrl" | "Control" => 0xffe3,
+        "Shift" => SHIFT_L,
+        "Alt" => 0xffe9,
+        "Super" => 0xffeb,
+        "Return" | "Enter" => RETURN,
+        "Escape" | "Esc" => 0xff1b,
+        "Tab" => 0xff09,
+        "BackSpace" | "Backspace" => 0xff08,
+        "Delete" => 0xffff,
+        "Home" => 0xff50,
+        "Left" => 0xff51,
+        "Up" => 0xff52,
+        "Right" => 0xff53,
+        "Down" => 0xff54,
+        "PageUp" => 0xff55,
+        "PageDown" => 0xff56,
+        "End" => 0xff57,
+        "Space" | "space" => 0x20,
+        "Plus" => 0x2b,
+        f if f.len() > 1 && f.starts_with('F') && f[1..].parse::<u32>().is_ok() => {
+            0xffbe + f[1..].parse::<u32>().unwrap() - 1
+        }
+        c if c.chars().count() == 1 => {
+            let ch = c.chars().next().unwrap();
+            // Letters by their unshifted keysym: a chord names Shift itself.
+            ch.to_ascii_lowercase() as u32
+        }
+        other => panic!("unknown key name {other:?}"),
+    }
+}

@@ -47,8 +47,7 @@ pub fn list(
     now: NaiveDateTime,
 ) -> TaskList {
     let mut tasks: Vec<TaskInfo> = schedule
-        .tasks
-        .iter()
+        .all()
         .filter(|(_, task)| task.project == project && (include_done || !task.is_done()))
         .map(|(id, task)| TaskInfo {
             id: id.clone(),
@@ -129,7 +128,6 @@ pub fn add(
 /// project is "not found" like one that does not exist.
 pub fn complete(schedule: &mut Schedule, project: &str, id: &str) -> Result<String, String> {
     let title = schedule
-        .tasks
         .get(id)
         .filter(|task| task.project == project)
         .map(|task| task.title.clone())

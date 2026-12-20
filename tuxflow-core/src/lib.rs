@@ -5,6 +5,8 @@
 //! without a display server.
 
 pub mod config;
+/// A host's own data (design/host-owned-state.md), from tuxflow-model.
+pub use tuxflow_model::host;
 pub mod detect;
 pub mod mcp;
 pub mod remote;

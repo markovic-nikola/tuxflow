@@ -151,7 +151,7 @@ fn fetch_latest(current: &str) -> Option<UpdateInfo> {
 /// Numeric-only comparison. A component that isn't a plain number (a `-rc1`
 /// suffix, say) makes the whole comparison bail rather than silently dropping
 /// the component — `0.2.0-rc1` parsed as `[0, 2]` used to outrank `0.1.54`.
-fn is_newer(latest: &str, current: &str) -> bool {
+pub fn is_newer(latest: &str, current: &str) -> bool {
     let parse = |v: &str| -> Option<Vec<u32>> { v.split('.').map(|s| s.parse().ok()).collect() };
     match (parse(latest), parse(current)) {
         (Some(l), Some(c)) => l > c,

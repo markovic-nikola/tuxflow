@@ -339,7 +339,8 @@ Each phase ships on its own and leaves the app working.
 2. **Binary and tasks on the host.** `tuxflow-host` with the task ops;
    release builds and packaging; install; `HostStore`, refresh and offline
    cache; migration of tasks only; agenda and reminders across sources.
-   This proves the shipping pipeline on the smallest surface.
+   This proves the shipping pipeline on the smallest surface. *Built
+   2026-12-20 on branch `host-state`.*
 3. **Phone tasks.** The picker's `--state`/`--apply`, and the agenda, due
    lines, task sheet and hand-to-agent in the app.
 4. **Project definitions on the host.** The project ops, the facade over the

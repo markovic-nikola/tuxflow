@@ -12,5 +12,8 @@ low=()
 command -v ionice >/dev/null && low=(ionice -c3)
 low+=(nice -n 19)
 
-"${low[@]}" cargo build --release --bins ${CARGO_JOBS:+-j "$CARGO_JOBS"}
+# The app's binaries, and tuxflow-host: the binary the app installs on a
+# remote host. The e2e "host" is this machine, so a native build serves
+# (TUXFLOW_HOST_BIN in the tests); releases ship a static one.
+"${low[@]}" cargo build --release --bins -p tuxflow -p tuxflow-host ${CARGO_JOBS:+-j "$CARGO_JOBS"}
 "${low[@]}" cargo test -p tuxflow-e2e ${CARGO_JOBS:+-j "$CARGO_JOBS"} -- --ignored "$@"

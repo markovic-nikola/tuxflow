@@ -610,3 +610,107 @@ fn the_mic_bridge_streams_this_machines_recorder_to_the_host_while_the_app_runs(
     );
     assert_eq!(heard, "0", "the host still records after the app quit");
 }
+
+/// A remote project's tasks live on its host (design/host-owned-state.md):
+/// the app installs `tuxflow-host` there and starts the host's file from
+/// the tasks this desktop had, sends its own changes there instead of to
+/// `schedule.toml`, picks up a change another client (the phone) made on
+/// the host, and after a relaunch reads the host, not its own old copy.
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn a_remote_projects_tasks_live_on_its_host() {
+    let e = E2e::new("host-tasks");
+    let Some(host) = Host::start(&e) else { return };
+    let url = remote_project(&e, "ht", "[project]\nname = \"ht\"\n");
+    let dir = url
+        .strip_prefix(&format!("ssh://{HOST}"))
+        .unwrap()
+        .to_string();
+    let schedule = e.config.join("tuxflow/schedule.toml");
+    tuxflow_e2e::write(
+        &schedule,
+        &format!(
+            "[tasks.seeded]\nproject = \"{url}\"\ntitle = \"Renew the cert\"\n\
+             date = \"2030-01-15\"\n"
+        ),
+    );
+    let bin = tuxflow_e2e::workspace().join("target/release/tuxflow-host");
+    let env = [("TUXFLOW_HOST_BIN", bin.to_str().unwrap())];
+    let state = e.root.join("rh/.local/share/tuxflow/host.toml");
+    let host_file = || std::fs::read_to_string(&state).unwrap_or_default();
+
+    let mut app = e.launch_with(&[&url], &env);
+    // Installed, and the host's file started from this desktop's task,
+    // filed by directory.
+    wait_until("the host's own file", T, || {
+        host_file().contains("Renew the cert")
+    });
+    assert!(
+        host_file().contains(&format!("project = \"{dir}\"")),
+        "{}",
+        host_file()
+    );
+    assert_eq!(
+        host.ssh(
+            &e,
+            "test -x \"$HOME/.local/bin/tuxflow-host\" && echo installed"
+        ),
+        "installed"
+    );
+
+    // A change made here goes to the host, not to schedule.toml.
+    let mut mcp = app.mcp("ht");
+    mcp.tool(
+        "add_task",
+        serde_json::json!({"title": "Rotate the keys", "date": "2030-01-20"}),
+    )
+    .expect("add_task");
+    wait_until("the new task on the host", T, || {
+        host_file().contains("Rotate the keys")
+    });
+    assert!(
+        !std::fs::read_to_string(&schedule)
+            .unwrap_or_default()
+            .contains("Rotate the keys")
+    );
+
+    // Another client ticks the seeded task off on the host; the app sees it
+    // at its next look (the schedule tick, 30 s).
+    host.ssh(
+        &e,
+        "printf '{\"ops\":[{\"op\":\"set_done\",\"id\":\"seeded\",\"done\":\"%s\"}]}' \
+         \"$(date +%F)\" | \"$HOME/.local/bin/tuxflow-host\" apply",
+    );
+    let done = |mcp: &mut Mcp| {
+        let list = mcp
+            .tool("list_tasks", serde_json::json!({"include_done": true}))
+            .unwrap_or_default();
+        list["tasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|t| t["id"] == "seeded" && t["done"] == true)
+    };
+    wait_until(
+        "the host's change in the app",
+        Duration::from_secs(75),
+        || done(&mut mcp),
+    );
+    // The desktop's own copy is left as it was: an older TuxFlow still reads it.
+    assert!(
+        !std::fs::read_to_string(&schedule)
+            .unwrap_or_default()
+            .contains("done")
+    );
+
+    // After a relaunch the tasks are the host's.
+    assert!(app.close().success());
+    drop(app);
+    let app = e.launch_with(&[], &env);
+    let mut mcp = app.mcp("ht");
+    wait_until("the host's tasks after a relaunch", T, || done(&mut mcp));
+    let list = mcp
+        .tool("list_tasks", serde_json::json!({}))
+        .expect("list_tasks");
+    assert!(list.to_string().contains("Rotate the keys"), "{list}");
+}

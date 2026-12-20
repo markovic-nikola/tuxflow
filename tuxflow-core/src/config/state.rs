@@ -106,7 +106,7 @@ impl LocalState {
     /// What the pre-split files held, or defaults where they held nothing.
     pub fn from_legacy(settings: &AppSettings, saved: &SavedProjects) -> Self {
         Self {
-            last_used: saved.legacy_last_used.clone(),
+            last_used: saved.legacy_last_used().clone(),
             legacy_expanded: BTreeMap::new(),
             window: settings.legacy_window.clone().unwrap_or_default(),
             system_light: None,

@@ -5091,7 +5091,6 @@ name = "tuxflow-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "dirs",
  "glob",
  "log",
@@ -5106,6 +5105,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "toml",
+ "tuxflow-model",
  "ureq",
 ]
 
@@ -5116,6 +5116,18 @@ dependencies = [
  "png 0.18.1",
  "serde_json",
  "x11rb",
+]
+
+[[package]]
+name = "tuxflow-model"
+version = "0.2.61"
+dependencies = [
+ "chrono",
+ "dirs",
+ "log",
+ "serde",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

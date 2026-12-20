@@ -35,10 +35,11 @@ pub struct SavedProjects {
     #[serde(default)]
     pub expanded: BTreeMap<String, bool>,
     /// Where `last_used` lived before it moved to the machine-local state
-    /// file ([`crate::config::state::LocalState`]). Read once to seed that
-    /// file, never written back — it moved on every start.
+    /// file (core's `config::state::LocalState`). Read once to seed that
+    /// file, never written back — it moved on every start. Read through
+    /// [`Self::legacy_last_used`].
     #[serde(rename = "last_used", default, skip_serializing)]
-    pub(crate) legacy_last_used: BTreeMap<String, u64>,
+    legacy_last_used: BTreeMap<String, u64>,
     /// The file every mutation writes back to, stamped by [`Self::load_from`].
     /// `None` — which is what `default()` gives — means **nowhere**; see
     /// [`Self::save`] for why that is the safe default rather than the real
@@ -160,6 +161,12 @@ impl SavedProjects {
 
     pub fn get_name(&self, dir: &str) -> Option<&String> {
         self.names.get(dir)
+    }
+
+    /// The `last_used` map an old file still carried, for seeding the
+    /// machine-local state file once (core's `LocalState::from_legacy`).
+    pub fn legacy_last_used(&self) -> &BTreeMap<String, u64> {
+        &self.legacy_last_used
     }
 
     /// Record the sidebar's open/closed state for these projects, in one

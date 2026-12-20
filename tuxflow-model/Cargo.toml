@@ -1,0 +1,23 @@
+[package]
+name = "tuxflow-model"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+publish = false
+description = "TuxFlow's data model: config and schedule types, their files and the date rules — no async, no GUI, no C"
+
+# Kept to these few crates on purpose: the host binary is built from this
+# crate as a small static executable for every host architecture, so
+# nothing here may pull in tokio, a C library or anything else that is
+# heavy or hard to cross-compile. See design/host-owned-state.md.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.8", features = ["preserve_order"] }
+log = "0.4"
+dirs = "6"
+# Local calendar dates for the schedule (util/due.rs) — the one place
+# TuxFlow needs the user's time zone; `clock` is what adds `Local`.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[dev-dependencies]
+tempfile = "3"

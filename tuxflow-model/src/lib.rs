@@ -14,6 +14,8 @@ pub mod config {
     pub mod schema;
 }
 
+pub mod host;
+
 pub mod util {
     pub mod due;
 }

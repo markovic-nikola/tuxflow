@@ -111,6 +111,10 @@ tuxflow-host apply                   ops on stdin (JSON), all or none;
 tuxflow-host import                  first state on stdin; refused once the file exists
 ```
 
+`apply` on a host with no file yet is refused: the file is created only by
+`import`, so a phone can never create an empty one ahead of the desktop
+whose tasks it should start from.
+
 `apply` takes the lock (std `File::lock` on `host.lock`), reads the file,
 applies the batch, bumps `generation`, writes, unlocks. One batch is atomic,
 and clients never overwrite fields they didn't touch.
@@ -127,13 +131,22 @@ The ops mirror the setters the desktop already calls (`SavedProjects` and
 | `mark_deleted`, `unmark_deleted` | dir, process |
 | `record_baseline` | dir, names. Only if the project has none yet, so a second desktop loses the race harmlessly |
 | `put_command`, `remove_command`, `set_display_name` | dir, `ProcessConfig` / name |
-| `add_task`, `edit_task`, `set_done`, `remove_task` | as `Schedule::add/edit/set_done/remove` |
+| `add_task` | id, task. A no-op when the id exists, so a replayed batch adds nothing twice |
+| `set_task` | id, task. Writes the task whole, adding it if it was deleted meanwhile (the task card's "save what it says") |
+| `set_done` | id, the day it was done or none |
+| `remove_task` | id |
+| `forget_project` | dir. Removes the project's tasks, as `Schedule::forget_project` does |
 | `prune` | `today`. Drops done tasks past `DONE_KEPT_DAYS` |
+
+An op on a task that is gone is skipped, not an error: another client got
+there first, and the batch's other ops still apply.
 
 **The host never reads its own clock for dates.** A VPS usually runs in UTC,
 and the schedule's dates are the user's wall clock. Any op that judges a
-date (`add_task` refusing the past, `prune`) carries the client's `today`;
-`due.rs` already takes it as an argument everywhere except `now_local`.
+date carries the client's `today` (`set_done`'s day, `prune`); `due.rs`
+already takes it as an argument everywhere except `now_local`. Whether a
+date is acceptable at all (MCP refuses the past) stays with the client that
+asks, as it does today.
 
 ### Code layout
 
@@ -154,8 +167,9 @@ code the binary writes it with, and the schedule rules stay in `due.rs`.
 ### Getting the binary onto the host
 
 - **Build:** `release.yml` builds `tuxflow-host` as a static musl binary for
-  `x86_64` and `aarch64` (`cargo-zigbuild`; no C dependency left to
-  cross-compile). About 1–2 MB each.
+  `x86_64` (decided 2026-12-20: x86_64 only for now; `aarch64` later with
+  `cargo-zigbuild`, as no C dependency is left to cross-compile). About
+  1–2 MB.
 - **Ship:** inside the .deb and the tarball at
   `/usr/lib/tuxflow/host/<arch>/tuxflow-host`. Not `include_bytes!`, which
   would add both architectures to the desktop binary and make building the
@@ -181,10 +195,11 @@ code the binary writes it with, and the schedule rules stay in `due.rs`.
 
 ### Reading
 
-- The probe already reads `tuxflow.toml` and every detection manifest in one
-  batched round trip per host (`fs::snapshot_many`). `host.toml` joins that
-  snapshot as one more file and is parsed on the desktop with
-  `tuxflow-model`. No extra round trip, and reading needs no binary.
+- Phase 2 (tasks only) reads with `tuxflow-host get` in the same round trip
+  that checks the installed binary, and then on every refresh. Phase 4 adds
+  project definitions, which a project's load needs: there `host.toml` joins
+  the probe's batched snapshot (`fs::snapshot_many`) as one more file, parsed
+  on the desktop with `tuxflow-model`, so loading costs no extra round trip.
 - Each host gets a **`HostStore`** in `App`: the last state the host
   confirmed, its `generation`, and ops sent but not yet confirmed.
 - **Refresh:** every 30 s (beside `ScheduleTick`), one
@@ -288,6 +303,15 @@ used first when present. This matters because the host file is now the one
 real copy. Today `projects.toml` is backed up wherever the user syncs it;
 after the move, each desktop's cache is the copy.
 
+## Known limits
+
+- **Two aliases for one host on one desktop.** The first alias to connect
+  imports its tasks, and the file then exists, so the other alias's local
+  tasks are never imported (they stay frozen in `schedule.toml`). Today
+  those are separate projects anyway; merging them would need an import
+  that adds missing ids, which could also resurrect tasks another client
+  deleted.
+
 ## Rejected alternatives
 
 - **No binary: the desktop edits `host.toml` by compare-and-swap over
@@ -366,11 +390,10 @@ Each phase ships on its own and leaves the app working.
 
 ## Open questions
 
-1. **aarch64 hosts:** needed from the start, or x86_64 first?
-2. **The fallback:** keep desktop-owned mode for hosts with no binary
-   (today's code, kept alive), or require the binary and show those hosts
-   read-only?
-3. **Frozen copies:** how many releases before phase 5 deletes them?
-4. **Backups:** the host file becomes the source of truth, and each
+Decided 2026-12-20: x86_64 hosts only for now, and hosts without the
+binary keep the desktop-owned fallback.
+
+1. **Frozen copies:** how many releases before phase 5 deletes them?
+2. **Backups:** the host file becomes the source of truth, and each
    desktop's cache is the only other copy. Enough, or should
    `tuxflow-host` keep a few rotated backups beside the file?

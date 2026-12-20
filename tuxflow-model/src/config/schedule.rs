@@ -91,12 +91,12 @@ impl Task {
     }
 
     /// Whole enough to show: a project, a title and a real date.
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         !self.project.is_empty() && !self.title.trim().is_empty() && self.day().is_some()
     }
 
     /// Finished long enough ago to leave the file.
-    fn expired(&self, today: NaiveDate) -> bool {
+    pub fn expired(&self, today: NaiveDate) -> bool {
         self.done
             .as_deref()
             .and_then(due::stored_date)

@@ -5119,6 +5119,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuxflow-host"
+version = "0.2.61"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tuxflow-model",
+]
+
+[[package]]
 name = "tuxflow-model"
 version = "0.2.61"
 dependencies = [
@@ -5126,6 +5136,7 @@ dependencies = [
  "dirs",
  "log",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
 ]

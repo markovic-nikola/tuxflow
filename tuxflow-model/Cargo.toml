@@ -21,3 +21,5 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 
 [dev-dependencies]
 tempfile = "3"
+# Ops travel as JSON between clients and the host binary; pinned in a test.
+serde_json = "1"

@@ -1,0 +1,115 @@
+//! The binary as a client runs it: arguments, JSON on stdin, one line of
+//! JSON back, a refusal on stderr with status 1.
+
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+fn run(dir: &std::path::Path, args: &[&str], stdin: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tuxflow-host"))
+        .args(args)
+        .env("TUXFLOW_HOST_DIR", dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tuxflow-host runs");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn version_names_the_package_and_the_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), &["version"], "");
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["format"], 1);
+}
+
+#[test]
+fn import_then_apply_then_get_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), &["get"], "");
+    assert_eq!(
+        stdout(&out),
+        r#"{"exists":false,"state":{"format":0,"generation":0,"tasks":{}}}"#
+    );
+
+    let refused = run(
+        dir.path(),
+        &["apply"],
+        r#"{"ops":[{"op":"remove_task","id":"1"}]}"#,
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no host state yet"));
+
+    let first =
+        r#"{"tasks":{"1":{"project":"/srv/app","title":"Renew cert","date":"2026-12-22"}}}"#;
+    let out = run(dir.path(), &["import"], first);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let snap: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(snap["exists"], true);
+    assert_eq!(snap["state"]["generation"], 1);
+
+    let out = run(
+        dir.path(),
+        &["apply"],
+        r#"{"ops":[{"op":"set_done","id":"1","done":"2026-12-20"}]}"#,
+    );
+    let snap: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(snap["state"]["generation"], 2);
+    assert_eq!(snap["state"]["tasks"]["1"]["done"], "2026-12-20");
+
+    // Nothing newer than 2: no answer at all, which is what makes polling cheap.
+    let out = run(dir.path(), &["get", "--since", "2"], "");
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "");
+    let out = run(dir.path(), &["get", "--since", "1"], "");
+    assert!(stdout(&out).contains(r#""generation":2"#));
+}
+
+#[test]
+fn concurrent_applies_lose_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    run(dir.path(), &["import"], r#"{"tasks":{}}"#);
+    let handles: Vec<_> = (0..8)
+        .map(|n| {
+            let dir = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                let ops = format!(
+                    r#"{{"ops":[{{"op":"add_task","id":"t{n}","task":{{"project":"/srv/app","title":"task {n}","date":"2026-12-22"}}}}]}}"#
+                );
+                assert!(run(&dir, &["apply"], &ops).status.success());
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let out = run(dir.path(), &["get"], "");
+    let snap: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(snap["state"]["tasks"].as_object().unwrap().len(), 8);
+    assert_eq!(snap["state"]["generation"], 9);
+}
+
+#[test]
+fn an_unknown_command_is_refused_with_the_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), &["frobnicate"], "");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("usage"));
+}

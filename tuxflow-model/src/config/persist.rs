@@ -57,22 +57,23 @@ pub fn read_toml<T: DeserializeOwned>(path: &Path, what: &str) -> Option<T> {
 /// geometry save), and a reader must never see a torn half-write — parsing
 /// one as "empty workspace" and saving it back is how a workspace gets wiped.
 pub fn write_toml<T: Serialize>(value: &T, path: &Path, what: &str) {
-    if let Some(parent) = path.parent()
-        && let Err(e) = fs::create_dir_all(parent)
-    {
-        log::error!("Failed to create directory for {what}: {e}");
-        return;
+    match try_write_toml(value, path) {
+        Ok(()) => log::debug!("Saved {what} to {}", path.display()),
+        Err(e) => log::error!("Failed to write {what}: {e}"),
     }
-    match toml::to_string_pretty(value) {
-        Ok(content) => {
-            let tmp = path.with_extension("toml.tmp");
-            match fs::write(&tmp, content).and_then(|_| fs::rename(&tmp, path)) {
-                Ok(()) => log::debug!("Saved {what} to {}", path.display()),
-                Err(e) => log::error!("Failed to write {what}: {e}"),
-            }
-        }
-        Err(e) => log::error!("Failed to serialize {what}: {e}"),
+}
+
+/// [`write_toml`] for a caller that must know whether it worked (the host
+/// file, whose writer answers a client): the same atomic tmp + rename.
+pub fn try_write_toml<T: Serialize>(value: &T, path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("creating {}: {e}", parent.display()))?;
     }
+    let content = toml::to_string_pretty(value).map_err(|e| format!("serializing: {e}"))?;
+    let tmp = path.with_extension("toml.tmp");
+    fs::write(&tmp, content)
+        .and_then(|_| fs::rename(&tmp, path))
+        .map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
 /// What a synced file looked like to this instance when it loaded it, as

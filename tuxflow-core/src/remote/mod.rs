@@ -2,6 +2,7 @@ pub mod download;
 pub mod fs;
 pub mod git;
 pub mod hold;
+pub mod host_store;
 pub mod icon;
 pub mod launch;
 pub mod mic;

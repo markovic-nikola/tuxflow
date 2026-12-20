@@ -33,6 +33,15 @@ jobs:
       - name: Build release binaries
         run: cargo build --release -p tuxflow
 
+      # The binary the desktop installs on each remote host
+      # (design/host-owned-state.md): static, so it runs on any x86_64 Linux
+      # whatever its libc. x86_64 only for now.
+      - name: Build host binary (static x86_64)
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get install -y musl-tools
+          cargo build --release -p tuxflow-host --target x86_64-unknown-linux-musl
+
       - name: Install cargo-deb
         run: cargo install cargo-deb
 
@@ -49,6 +58,7 @@ jobs:
           mkdir -p "$ARCHIVE_DIR"
           cp target/release/tuxflow "$ARCHIVE_DIR/"
           cp target/release/tuxflow-mcp "$ARCHIVE_DIR/"
+          cp target/x86_64-unknown-linux-musl/release/tuxflow-host "$ARCHIVE_DIR/tuxflow-host-x86_64"
           cp data/com.tuxflow.TuxFlow.desktop "$ARCHIVE_DIR/"
           cp data/com.tuxflow.TuxFlow.metainfo.xml "$ARCHIVE_DIR/"
           cp data/icons/hicolor/scalable/apps/com.tuxflow.TuxFlow.svg "$ARCHIVE_DIR/"

@@ -133,6 +133,16 @@ impl World {
 
     /// [`World::fed`] with bytes, as the app sends an image.
     fn fed_bytes(&self, args: &[&str], input: &[u8]) -> std::process::Output {
+        self.fed_env(args, input, &[])
+    }
+
+    /// [`World::fed_bytes`] with `env` on top, as `--serve` is reached.
+    fn fed_env(
+        &self,
+        args: &[&str],
+        input: impl AsRef<[u8]>,
+        env: &[(&str, &str)],
+    ) -> std::process::Output {
         use std::io::Write;
         let mut child = Command::new("bash")
             .arg(&self.picker)
@@ -143,12 +153,18 @@ impl World {
             .env_remove("TMUX")
             .env("TUXFLOW_TMUX_SOCKET", SOCKET)
             .env("TUXFLOW_LAUNCH_DIR", self.home.path().join(LAUNCH_ROOT))
+            .envs(env.iter().copied())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_ref())
+            .unwrap();
         child.wait_with_output().unwrap()
     }
 
@@ -744,4 +760,104 @@ fn the_app_fetches_a_projects_icon() {
     }
     let out = world.run(&["--icon", &project_dir_name("ssh://box/srv/other")], &[]);
     assert_eq!(out.status.code(), Some(3), "a project without one");
+}
+
+/// A stand-in `tuxflow-host` in the world's ~/.local/bin: records its
+/// arguments and stdin, answers with a canned state. The real binary has
+/// its own tests (tuxflow-host/tests); here only the hand-over is checked.
+fn fake_host(world: &World) {
+    let bin = world.home.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("tuxflow-host");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\n\
+         echo \"$*\" >> \"$HOME/host.args\"\n\
+         [ \"$1\" = apply ] && cat > \"$HOME/host.stdin\"\n\
+         echo '{\"exists\":true,\"state\":{\"format\":1,\"generation\":3,\"tasks\":{}}}'\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn tasks_are_offered_only_where_tuxflow_host_is_installed() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    let can = |w: &World| w.agents()["can"].as_array().unwrap().clone();
+    assert!(!can(&world).contains(&serde_json::json!("tasks")));
+    let refused = world.run(
+        &["--serve"],
+        &[("SSH_ORIGINAL_COMMAND", "tuxflow-agents --state")],
+    );
+    assert_eq!(refused.status.code(), Some(3));
+
+    fake_host(&world);
+    assert!(can(&world).contains(&serde_json::json!("tasks")));
+}
+
+#[test]
+fn a_serve_key_reads_and_changes_tasks_through_tuxflow_host() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    fake_host(&world);
+    let state = world.run(
+        &["--serve"],
+        &[(
+            "SSH_ORIGINAL_COMMAND",
+            "~/.local/bin/tuxflow-agents --state",
+        )],
+    );
+    assert!(
+        state.status.success(),
+        "{}",
+        String::from_utf8_lossy(&state.stderr)
+    );
+    assert!(String::from_utf8_lossy(&state.stdout).contains("\"generation\":3"));
+    let since = world.run(
+        &["--serve"],
+        &[(
+            "SSH_ORIGINAL_COMMAND",
+            "~/.local/bin/tuxflow-agents --state '3'",
+        )],
+    );
+    assert!(since.status.success());
+
+    let ops = r#"{"ops":[{"op":"set_done","id":"1","done":"2026-12-20"}]}"#;
+    let applied = world.fed_env(
+        &["--serve"],
+        ops,
+        &[(
+            "SSH_ORIGINAL_COMMAND",
+            "~/.local/bin/tuxflow-agents --apply",
+        )],
+    );
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let read = |name: &str| std::fs::read_to_string(world.home.path().join(name)).unwrap();
+    assert_eq!(
+        read("host.args"),
+        "get --prompts\nget --prompts --since 3\napply --tasks-only\n"
+    );
+    assert_eq!(read("host.stdin"), ops);
+
+    for refused in [
+        "tuxflow-agents --state '$(touch $HOME/pwned)'",
+        "tuxflow-agents --state 3 4",
+        "tuxflow-agents --apply now",
+    ] {
+        let out = world.run(&["--serve"], &[("SSH_ORIGINAL_COMMAND", refused)]);
+        assert_ne!(out.status.code(), Some(0), "{refused} must be refused");
+    }
+    assert!(!world.home.path().join("pwned").exists());
 }

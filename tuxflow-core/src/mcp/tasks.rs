@@ -10,7 +10,7 @@
 use rmcp::schemars;
 use serde::Serialize;
 
-use crate::config::schedule::{Schedule, Task};
+use crate::config::schedule::Schedule;
 use crate::util::due::{self, DATE_FORMAT, NaiveDateTime, TIME_FORMAT};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
@@ -47,8 +47,7 @@ pub fn list(
     now: NaiveDateTime,
 ) -> TaskList {
     let mut tasks: Vec<TaskInfo> = schedule
-        .tasks
-        .iter()
+        .all()
         .filter(|(_, task)| task.project == project && (include_done || !task.is_done()))
         .map(|(id, task)| TaskInfo {
             id: id.clone(),
@@ -129,7 +128,6 @@ pub fn add(
 /// project is "not found" like one that does not exist.
 pub fn complete(schedule: &mut Schedule, project: &str, id: &str) -> Result<String, String> {
     let title = schedule
-        .tasks
         .get(id)
         .filter(|task| task.project == project)
         .map(|task| task.title.clone())
@@ -138,32 +136,12 @@ pub fn complete(schedule: &mut Schedule, project: &str, id: &str) -> Result<Stri
     Ok(title)
 }
 
-/// What an agent is handed when the user sends it a task from the
-/// schedule: the title, the notes, and the id with the way to tick it off,
-/// so the agenda clears itself when the work is done. The tool is named
-/// conditionally — an agent without TuxFlow's MCP server still gets a
-/// task it can do, and a sentence it can ignore.
-pub fn agent_prompt(id: &str, task: &Task) -> String {
-    let mut prompt = task.title.trim().to_string();
-    if let Some(notes) = task
-        .notes
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        prompt.push_str("\n\n");
-        prompt.push_str(notes);
-    }
-    prompt.push_str(&format!(
-        "\n\n(This is task {id} from the user's TuxFlow schedule. When it is done, \
-         tick it off with the complete_task tool and that id, if you have it.)"
-    ));
-    prompt
-}
+pub use crate::config::schedule::agent_prompt;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::schedule::Task;
     use crate::util::due::{NaiveDate, NaiveTime};
 
     #[test]

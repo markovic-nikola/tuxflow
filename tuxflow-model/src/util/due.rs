@@ -344,6 +344,35 @@ pub fn parse_time(input: &str) -> Option<NaiveTime> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The cases the phone app's port is tested against too.
+    #[test]
+    fn buckets_match_the_shared_fixture() {
+        let fixture = include_str!("../../tests/fixtures/due_buckets.tsv");
+        let mut cases = 0;
+        for line in fixture
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let cols: Vec<&str> = line.split('\t').collect();
+            let [today, date, group] = cols[..] else {
+                panic!("bad fixture line {line:?}");
+            };
+            let want = match group {
+                "overdue" => Bucket::Overdue,
+                "today" => Bucket::Today,
+                "tomorrow" => Bucket::Tomorrow,
+                "this_week" => Bucket::ThisWeek,
+                "next_week" => Bucket::NextWeek,
+                "later" => Bucket::Later,
+                other => panic!("unknown group {other:?}"),
+            };
+            let got = bucket(stored_date(date).unwrap(), stored_date(today).unwrap());
+            assert_eq!(got, want, "{line}");
+            cases += 1;
+        }
+        assert!(cases > 20);
+    }
     use super::*;
 
     fn day(y: i32, m: u32, d: u32) -> NaiveDate {

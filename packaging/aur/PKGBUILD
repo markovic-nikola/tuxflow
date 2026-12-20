@@ -28,6 +28,7 @@ package() {
   cd "tuxflow-$pkgver-x86_64-linux"
   install -Dm755 tuxflow "$pkgdir/usr/bin/tuxflow"
   install -Dm755 tuxflow-mcp "$pkgdir/usr/bin/tuxflow-mcp"
+  install -Dm755 tuxflow-host-x86_64 "$pkgdir/usr/lib/tuxflow/host/x86_64/tuxflow-host"
   install -Dm644 com.tuxflow.TuxFlow.desktop "$pkgdir/usr/share/applications/com.tuxflow.TuxFlow.desktop"
   install -Dm644 com.tuxflow.TuxFlow.metainfo.xml "$pkgdir/usr/share/metainfo/com.tuxflow.TuxFlow.metainfo.xml"
   install -Dm644 com.tuxflow.TuxFlow.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.tuxflow.TuxFlow.svg"

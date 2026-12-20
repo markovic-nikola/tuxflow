@@ -41,11 +41,13 @@ use iced::widget::{button, column, container, row, scrollable, text, text_editor
 use iced::{Element, Length, Size, Subscription, Task};
 use iced_term::{BackendCommand, SearchDirection, TerminalView};
 use tuxflow_core::config::projects::SavedProjects;
-use tuxflow_core::config::schedule::Schedule;
+use tuxflow_core::config::schedule::{Schedule, split_remote_key};
 use tuxflow_core::config::schema::{ProcessCategory, ProcessConfig};
 use tuxflow_core::config::ssh;
 use tuxflow_core::config::state::LocalState;
 use tuxflow_core::detect::detector;
+use tuxflow_core::host::HostState;
+use tuxflow_core::remote::host_store::{self, Connected};
 use tuxflow_core::remote::probe::ProbeError;
 use tuxflow_core::remote::tunnel::TunnelManager;
 use tuxflow_core::remote::{self, ProjectLocation};
@@ -94,6 +96,10 @@ const SESSIONS_POLL_INTERVAL: Duration = Duration::from_secs(10);
 /// a reminder runs late, and how soon a task synced in from another
 /// machine shows up.
 const SCHEDULE_TICK: Duration = Duration::from_secs(30);
+
+/// How long a host that could not be reached waits before the next try to
+/// make it keep its own tasks (`App::sync_host_stores`).
+const HOST_RETRY: Duration = Duration::from_secs(60);
 /// How long a status-chip fetch may stay "in flight" before the next
 /// fetch tick ignores it. Core kills a git call at `GIT_TIMEOUT`, so a
 /// guard this old belongs to a report that was lost, not one still due.
@@ -709,6 +715,13 @@ struct App {
     /// What the hosts' sidebar-order files were last written from
     /// ([`Self::sync_launch_order`]); 0 = never.
     launch_order: u64,
+    /// Where each host stands with keeping its own tasks
+    /// (design/host-owned-state.md), by alias. Absent = not asked yet.
+    host_links: HashMap<String, HostLink>,
+    /// What a connect under way started a host from, for a host whose
+    /// tasks were still in this desktop's file: what changed here
+    /// meanwhile is sent after it (`Schedule::carry_local_changes`).
+    host_first: HashMap<String, HostState>,
     /// The sync spinner's phase: a second [`Sweep`] chain at the same
     /// 20 fps cadence, alive only while `git_syncing` is non-empty. One
     /// chain serves however many syncs overlap.
@@ -962,6 +975,8 @@ struct ProbeOk {
     /// Project resolves the Hidden group from (see `detected_full`).
     detected_full: Vec<ProcessConfig>,
     live_sessions: Vec<String>,
+    /// The host's own file, read in the same round trip.
+    host_state: Option<HostState>,
     /// The icon plan's result — a copy pulled into `~/.cache/tuxflow/icons/`
     /// and its host ref, when the saved entry alone doesn't give one here.
     icon: Option<remote::icon::Fetched>,
@@ -1063,6 +1078,25 @@ enum Event {
     },
     /// The schedule's look at the clock, every [`SCHEDULE_TICK`].
     ScheduleTick,
+    /// A host was asked to keep its own data (`host_store::connect`).
+    HostConnected {
+        host: String,
+        result: Result<Connected, String>,
+    },
+    /// A batch of task changes reached a host, or did not; `through` is the
+    /// last change it carried.
+    HostApplied {
+        host: String,
+        /// The last task change and project change it carried, if any.
+        tasks_through: Option<u64>,
+        projects_through: Option<u64>,
+        result: Result<HostState, String>,
+    },
+    /// A host's tasks as of the tick; None = unchanged.
+    HostRefreshed {
+        host: String,
+        result: Result<Option<HostState>, String>,
+    },
     ToggleSidebar,
     ToggleFilter,
     FilterInput(String),
@@ -1510,6 +1544,8 @@ impl App {
             hold_relays: HashMap::new(),
             clip_priming: std::collections::HashSet::new(),
             launch_order: 0,
+            host_links: HashMap::new(),
+            host_first: HashMap::new(),
             sync_spin: Sweep::default(),
             git_fetching: std::collections::HashMap::new(),
             git_ticks: 0,
@@ -1577,6 +1613,15 @@ impl App {
         };
 
         let mut tasks = Vec::new();
+
+        // Hosts that kept their own data last time: shown from the copy
+        // kept here until each answers (`sync_host_stores` asks). Before
+        // anything joins the workspace, so a project added now on such a
+        // host is added THERE.
+        for (host, state) in host_store::load_cached() {
+            app.saved.adopt_cached(&host, state.clone());
+            app.schedule.adopt_host(&host, state);
+        }
 
         // CLI args join the persisted workspace.
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2131,6 +2176,7 @@ impl App {
                             detected_full,
                             live_sessions: p.live_sessions,
                             icon,
+                            host_state: p.host_state,
                         }
                     })
                     .map_err(|e| {
@@ -3095,6 +3141,232 @@ impl App {
     /// Open the Git Changes view on the active project, seeded from what
     /// the status-bar poll already knows so it renders complete instead of
     /// blank for a round trip.
+    /// Hosts that keep their own tasks (design/host-owned-state.md): ask
+    /// each host of an open remote project — and each one cached from an
+    /// earlier run — to keep them, once per run (again after [`HOST_RETRY`]
+    /// while it is out of reach), and send each connected host what the
+    /// schedule queued for it, one batch at a time so they land in order.
+    /// A change queued for a host that cannot take it is dropped with a
+    /// toast at once rather than kept for later: a later that may never
+    /// come, or come after another client changed the same task.
+    fn sync_host_stores(&mut self) -> Task<Event> {
+        // Runs after every event: nothing allocated unless a host has work.
+        let now = Instant::now();
+        let has_work = |host: &str| match self.host_links.get(host) {
+            None => true,
+            Some(HostLink::Failed(at)) => {
+                now.duration_since(*at) >= HOST_RETRY || self.has_host_ops(host)
+            }
+            Some(HostLink::Owned { busy: false } | HostLink::Unsupported) => {
+                self.has_host_ops(host)
+            }
+            Some(HostLink::Connecting | HostLink::Owned { busy: true }) => false,
+        };
+        if !self
+            .projects
+            .iter()
+            .filter_map(|p| p.location.host())
+            .chain(self.schedule.owned_hosts())
+            .chain(self.saved.owned_hosts())
+            .any(has_work)
+        {
+            return Task::none();
+        }
+        let hosts: std::collections::BTreeSet<String> = self
+            .projects
+            .iter()
+            .filter_map(|p| p.location.host().map(str::to_string))
+            .chain(self.schedule.owned_hosts().map(str::to_string))
+            .chain(self.saved.owned_hosts().map(str::to_string))
+            .collect();
+        let mut work = Vec::new();
+        for host in hosts {
+            match self.host_links.get(&host).copied() {
+                None => work.push(self.connect_host(host)),
+                Some(HostLink::Failed(at)) if now.duration_since(at) >= HOST_RETRY => {
+                    work.push(self.connect_host(host));
+                }
+                Some(HostLink::Owned { busy: false }) => {
+                    // Both halves in one batch, project changes first, so
+                    // a project added and its first task land together.
+                    let projects = self.saved.take_host_ops(&host);
+                    let tasks = self.schedule.take_host_ops(&host);
+                    if projects.is_none() && tasks.is_none() {
+                        continue;
+                    }
+                    let projects_through = projects.as_ref().map(|(n, _)| *n);
+                    let tasks_through = tasks.as_ref().map(|(n, _)| *n);
+                    let ops: Vec<_> = projects
+                        .into_iter()
+                        .chain(tasks)
+                        .flat_map(|(_, ops)| ops)
+                        .collect();
+                    self.host_links
+                        .insert(host.clone(), HostLink::Owned { busy: true });
+                    let asked = host.clone();
+                    work.push(Task::perform(
+                        tokio::task::spawn_blocking(move || host_store::apply(&asked, ops)),
+                        move |result| Event::HostApplied {
+                            host: host.clone(),
+                            tasks_through,
+                            projects_through,
+                            result: result.unwrap_or_else(|e| Err(e.to_string())),
+                        },
+                    ));
+                }
+                Some(HostLink::Failed(_) | HostLink::Unsupported) => {
+                    let tasks_through = self.schedule.take_host_ops(&host).map(|(n, _)| n);
+                    let projects_through = self.saved.take_host_ops(&host).map(|(n, _)| n);
+                    if tasks_through.is_some() || projects_through.is_some() {
+                        let lost = self.host_refused(&host, tasks_through, projects_through);
+                        work.push(self.show_toast(Toast::task(
+                            &format!("Couldn't save {} on {host}", changes(lost)),
+                            String::from("The host is out of reach; nothing was changed there."),
+                        )));
+                    }
+                }
+                Some(HostLink::Connecting | HostLink::Owned { busy: true }) => {}
+            }
+        }
+        Task::batch(work)
+    }
+
+    fn has_host_ops(&self, host: &str) -> bool {
+        self.schedule.has_host_ops(host) || self.saved.has_host_ops(host)
+    }
+
+    /// A host's state as it answered: both halves take it, the offline
+    /// copy is rewritten, and the sidebar follows the host's project list.
+    fn host_answered(
+        &mut self,
+        host: &str,
+        state: HostState,
+        tasks_through: Option<u64>,
+        projects_through: Option<u64>,
+    ) -> Task<Event> {
+        host_store::save_cached(host, &state);
+        self.saved
+            .host_answered(host, state.clone(), projects_through);
+        self.schedule.host_answered(host, state, tasks_through);
+        self.schedule_changed();
+        self.reconcile_host_members(host)
+    }
+
+    /// Changes handed over that did not reach the host: dropped from both
+    /// halves; how many.
+    fn host_refused(
+        &mut self,
+        host: &str,
+        tasks_through: Option<u64>,
+        projects_through: Option<u64>,
+    ) -> usize {
+        let lost = tasks_through.map_or(0, |n| self.schedule.host_refused(host, n))
+            + projects_through.map_or(0, |n| self.saved.host_refused(host, n));
+        self.schedule_changed();
+        lost
+    }
+
+    /// Which projects a host has is the host's to say once it keeps their
+    /// definitions: one another machine added there joins this sidebar
+    /// where a new project lands, and one it removed leaves (its sessions
+    /// detach, as on any close). Only ever after an answer, never because
+    /// a host is out of reach.
+    fn reconcile_host_members(&mut self, host: &str) -> Task<Event> {
+        let Some(members) = self.saved.host_members(host) else {
+            return Task::none();
+        };
+        let listed: Vec<String> = self
+            .saved
+            .directories
+            .iter()
+            .filter(|key| split_remote_key(key).is_some_and(|(h, _)| h == host))
+            .cloned()
+            .collect();
+        let gone: Vec<String> = listed
+            .iter()
+            .filter(|k| !members.contains(k))
+            .cloned()
+            .collect();
+        let new: Vec<String> = members
+            .iter()
+            .filter(|k| !listed.contains(k))
+            .cloned()
+            .collect();
+        if gone.is_empty() && new.is_empty() {
+            return Task::none();
+        }
+        for key in &gone {
+            log::info!("host store: {key} was removed on another machine");
+            match self.projects.iter().position(|p| p.key() == *key) {
+                Some(pidx) => self.close_project(pidx),
+                None => self.saved.remove(key),
+            }
+        }
+        let mut work = Vec::new();
+        for key in &new {
+            log::info!("host store: {key} was added on another machine");
+            self.place_new_project(key);
+            work.push(self.open_project(key));
+        }
+        self.sort_projects();
+        Task::batch(work)
+    }
+
+    fn connect_host(&mut self, host: String) -> Task<Event> {
+        self.host_links.insert(host.clone(), HostLink::Connecting);
+        // What the host starts from if it has nothing yet: the copy kept
+        // here from an earlier run, else this desktop's own tasks for it.
+        let first = match self.schedule.host_confirmed(&host) {
+            Some(cached) => cached.clone(),
+            None => {
+                let mut first = self.schedule.local_tasks_for(&host);
+                self.host_first.insert(host.clone(), first.clone());
+                first.projects = self.saved.local_projects_for(&host);
+                first.projects_imported = true;
+                first
+            }
+        };
+        let asked = host.clone();
+        Task::perform(
+            tokio::task::spawn_blocking(move || {
+                host_store::connect(&asked, env!("CARGO_PKG_VERSION"), &first)
+            }),
+            move |result| Event::HostConnected {
+                host: host.clone(),
+                result: result.unwrap_or_else(|e| Err(e.to_string())),
+            },
+        )
+    }
+
+    /// The tick's look at each connected host: whatever another client
+    /// (the other desktop, the phone) changed since. One cheap round trip
+    /// each — the host answers nothing when nothing moved.
+    fn refresh_host_stores(&mut self) -> Task<Event> {
+        let idle: Vec<(String, u64)> = self
+            .host_links
+            .iter()
+            .filter(|(_, link)| matches!(link, HostLink::Owned { busy: false }))
+            .filter_map(|(host, _)| {
+                let generation = self.schedule.host_confirmed(host)?.generation;
+                Some((host.clone(), generation))
+            })
+            .collect();
+        let mut work = Vec::new();
+        for (host, generation) in idle {
+            self.host_links
+                .insert(host.clone(), HostLink::Owned { busy: true });
+            let asked = host.clone();
+            work.push(Task::perform(
+                tokio::task::spawn_blocking(move || host_store::refresh(&asked, generation)),
+                move |result| Event::HostRefreshed {
+                    host: host.clone(),
+                    result: result.unwrap_or_else(|e| Err(e.to_string())),
+                },
+            ));
+        }
+        Task::batch(work)
+    }
+
     /// Bring what the chrome shows of the schedule up to date: the clock
     /// it is read against and the header's counts. Called after every
     /// change to the schedule.
@@ -3265,7 +3537,7 @@ impl App {
                 return iced::widget::operation::focus(schedule_view::title_input());
             }
             Msg::Edit(id) => {
-                let Some(task) = self.schedule.tasks.get(&id) else {
+                let Some(task) = self.schedule.get(&id) else {
                     return Task::none();
                 };
                 state.editor = Some(schedule_view::Editor::of(&id, task));
@@ -3414,7 +3686,7 @@ impl App {
         else {
             return Task::none();
         };
-        let Some(task) = self.schedule.tasks.get(&id) else {
+        let Some(task) = self.schedule.get(&id) else {
             return Task::none();
         };
         let prompt = tuxflow_core::mcp::tasks::agent_prompt(&id, task);
@@ -5905,6 +6177,16 @@ impl App {
     }
 
     fn update(&mut self, event: Event) -> Task<Event> {
+        let task = self.handle(event);
+        // Hosts that keep their own tasks: connect the new ones and send
+        // what the schedule queued. After the event, whatever it was — the
+        // task card, MCP and the tick all change tasks, and arms return
+        // early from many places.
+        let host_work = self.sync_host_stores();
+        Task::batch([task, host_work])
+    }
+
+    fn handle(&mut self, event: Event) -> Task<Event> {
         // The Git Changes view belongs to ONE project. `self.active` moves
         // from eight different places (row click, palette, digit switcher,
         // close, reorder…), so this is checked here rather than chased
@@ -6095,6 +6377,73 @@ impl App {
                     String::from("Attached it; the task was not sent."),
                 ))
             }
+            Event::HostConnected { host, result } => {
+                let first = self.host_first.remove(&host);
+                match result {
+                    Ok(Connected::Owned(state)) => {
+                        log::info!("host store: {host} keeps its own data");
+                        host_store::save_cached(&host, &state);
+                        self.saved.adopt_host(&host, state.clone());
+                        self.schedule.adopt_host(&host, state);
+                        if let Some(first) = first {
+                            self.schedule.carry_local_changes(&host, &first);
+                        }
+                        self.host_links
+                            .insert(host.clone(), HostLink::Owned { busy: false });
+                        self.schedule_changed();
+                        self.reconcile_host_members(&host)
+                    }
+                    Ok(Connected::Unsupported(why)) => {
+                        log::info!("host store: {host} keeps its data here ({why})");
+                        self.host_links.insert(host, HostLink::Unsupported);
+                        Task::none()
+                    }
+                    Err(e) => {
+                        log::warn!("host store: {host} unreachable: {e}");
+                        self.host_links
+                            .insert(host, HostLink::Failed(Instant::now()));
+                        Task::none()
+                    }
+                }
+            }
+            Event::HostApplied {
+                host,
+                tasks_through,
+                projects_through,
+                result,
+            } => match result {
+                Ok(state) => {
+                    self.host_links
+                        .insert(host.clone(), HostLink::Owned { busy: false });
+                    self.host_answered(&host, state, tasks_through, projects_through)
+                }
+                Err(e) => {
+                    log::warn!("host store: {host} refused a change: {e}");
+                    self.host_links
+                        .insert(host.clone(), HostLink::Failed(Instant::now()));
+                    let lost = self.host_refused(&host, tasks_through, projects_through);
+                    self.show_toast(Toast::task(
+                        &format!("Couldn't save {} on {host}", changes(lost)),
+                        e,
+                    ))
+                }
+            },
+            Event::HostRefreshed { host, result } => match result {
+                Ok(state) => {
+                    self.host_links
+                        .insert(host.clone(), HostLink::Owned { busy: false });
+                    match state {
+                        Some(state) => self.host_answered(&host, state, None, None),
+                        None => Task::none(),
+                    }
+                }
+                Err(e) => {
+                    log::warn!("host store: {host} unreachable: {e}");
+                    self.host_links
+                        .insert(host, HostLink::Failed(Instant::now()));
+                    Task::none()
+                }
+            },
             Event::ScheduleTick => {
                 self.schedule_changed();
                 // A sync tool wrote the file: tasks added on another
@@ -6104,7 +6453,11 @@ impl App {
                     self.schedule_changed();
                 }
                 self.remind_due_tasks();
-                Task::perform(tokio::time::sleep(SCHEDULE_TICK), |_| Event::ScheduleTick)
+                let refresh = self.refresh_host_stores();
+                Task::batch([
+                    refresh,
+                    Task::perform(tokio::time::sleep(SCHEDULE_TICK), |_| Event::ScheduleTick),
+                ])
             }
             Event::ToggleSidebar => self.set_sidebar(!self.sidebar_visible),
             Event::ToggleFilter => self.toggle_filter(),
@@ -6156,7 +6509,28 @@ impl App {
                         detected_full,
                         live_sessions,
                         icon,
+                        host_state,
                     }) => {
+                        // The host's file as the probe read it: a host this
+                        // desktop already reads its data from takes it now,
+                        // so the project loads with what the host holds.
+                        let mut members = Task::none();
+                        if let (Some(state), Some(host)) = (
+                            host_state,
+                            self.projects[pidx].location.host().map(String::from),
+                        ) && (self.saved.owns_host(&host) || self.schedule.owns_host(&host))
+                            // Every project of a host probes; only news counts.
+                            && self
+                                .schedule
+                                .host_confirmed(&host)
+                                .is_none_or(|known| state.generation > known.generation)
+                        {
+                            members = self.host_answered(&host, state, None, None);
+                        }
+                        // The host may have just said this project is gone.
+                        let Some(pidx) = self.project_index(project) else {
+                            return members;
+                        };
                         let key = self.projects[pidx].key();
                         if self.saved.get_name(&key).is_none()
                             && let Some(name) = name
@@ -6188,7 +6562,8 @@ impl App {
                         let merged = processes::merge_saved(load, &self.saved, &key);
                         self.projects[pidx].entries = processes::entries_from(merged);
                         self.projects[pidx].phase = Phase::Ready;
-                        let boot = self.boot_after_mic_bridge(pidx, live_sessions);
+                        let boot =
+                            Task::batch([members, self.boot_after_mic_bridge(pidx, live_sessions)]);
                         // The chip shouldn't wait for the next 20 s tick —
                         // and this is the first poll that can fetch, so ↓
                         // is truthful from Ready on (GTK fetches from its
@@ -8071,7 +8446,7 @@ impl App {
                 let handed = form
                     .hand_task
                     .as_deref()
-                    .and_then(|id| Some((id, self.schedule.tasks.get(id)?)))
+                    .and_then(|id| Some((id, self.schedule.get(id)?)))
                     .filter(|(_, task)| task.project == key)
                     .and_then(|(id, task)| {
                         let prompt = tuxflow_core::mcp::tasks::agent_prompt(id, task);
@@ -12004,6 +12379,25 @@ impl Toast {
     fn stay(&self) -> Duration {
         Duration::from_secs(if self.file.is_some() { 15 } else { 4 })
     }
+}
+
+/// Where a host stands with keeping its own tasks (`App::host_links`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostLink {
+    /// A connect is under way.
+    Connecting,
+    /// It keeps them; `busy` = a batch or a refresh is under way.
+    Owned { busy: bool },
+    /// It cannot (another architecture, no binary in this install): its
+    /// tasks stay in this desktop's file.
+    Unsupported,
+    /// Out of reach since then; asked again after [`HOST_RETRY`].
+    Failed(Instant),
+}
+
+/// "1 task change" / "3 task changes".
+fn changes(n: usize) -> String {
+    format!("{n} task change{}", if n == 1 { "" } else { "s" })
 }
 
 /// `path` with the home directory written as `~`.

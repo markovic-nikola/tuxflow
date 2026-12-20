@@ -11,6 +11,15 @@
 //! Dates are the user's wall clock (`2026-12-14`, `09:00`), not instants:
 //! "Monday at nine" means the same on every machine and reads in the file.
 //!
+//! A host that keeps its own tasks (crate::host, design/host-owned-state.md)
+//! is folded in beside the file: its tasks are listed, reminded and changed
+//! through the same methods, keyed `ssh://host/dir` like every remote
+//! project here, but a change to one becomes an [`Op`] for that host
+//! ([`Schedule::take_host_ops`]) instead of a write to this file. While a
+//! host is folded in, this file's own tasks for it are hidden, not deleted:
+//! they are the copy it was first imported from, and an older TuxFlow still
+//! reads them.
+//!
 //! Unlike the other synced files this one is re-read while the app runs
 //! (every save ends by reading the file back, and the app reloads when the
 //! file's mtime moves). That is safe because every change saves at once, so
@@ -25,6 +34,7 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
 use crate::config::persist::{Baseline, config_file, read_toml, save_merged};
+use crate::host::{HostState, Mirror, Op};
 use crate::util::due::{self, DATE_FORMAT, TIME_FORMAT};
 
 /// How long a finished task stays in the file. It is only SHOWN on the day
@@ -91,12 +101,12 @@ impl Task {
     }
 
     /// Whole enough to show: a project, a title and a real date.
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         !self.project.is_empty() && !self.title.trim().is_empty() && self.day().is_some()
     }
 
     /// Finished long enough ago to leave the file.
-    fn expired(&self, today: NaiveDate) -> bool {
+    pub fn expired(&self, today: NaiveDate) -> bool {
         self.done
             .as_deref()
             .and_then(due::stored_date)
@@ -129,6 +139,52 @@ pub struct Schedule {
     /// expiry of old finished tasks are judged against.
     #[serde(skip)]
     today: NaiveDate,
+    /// Hosts that keep their own tasks, by the alias in their projects'
+    /// keys. Never saved here: the host's file is theirs.
+    #[serde(skip)]
+    hosts: BTreeMap<String, HostTasks>,
+}
+
+/// One host's tasks as this desktop sees them ([`Mirror`]).
+#[derive(Debug, Clone, Default)]
+struct HostTasks {
+    mirror: Mirror,
+    /// The mirror's view, filed under `ssh://host/dir` keys.
+    view: BTreeMap<String, Task>,
+}
+
+impl HostTasks {
+    fn rebuild(&mut self, host: &str, today: NaiveDate) {
+        self.view = self
+            .mirror
+            .view()
+            .tasks
+            .into_iter()
+            .filter(|(_, task)| task.valid() && !task.expired(today))
+            .map(|(id, mut task)| {
+                task.project = remote_key(host, &task.project);
+                (id, task)
+            })
+            .collect();
+    }
+}
+
+/// `ssh://host/dir` → `(host, dir)`: the key a remote project has
+/// everywhere on a desktop (core's `ProjectLocation::key`).
+pub fn split_remote_key(key: &str) -> Option<(&str, &str)> {
+    let rest = key.strip_prefix("ssh://")?;
+    let slash = rest.find('/')?;
+    Some((&rest[..slash], &rest[slash..]))
+}
+
+pub(crate) fn remote_key(host: &str, dir: &str) -> String {
+    format!("ssh://{host}{dir}")
+}
+
+/// Where a task lives.
+enum Home {
+    Local,
+    Host(String),
 }
 
 impl Schedule {
@@ -171,7 +227,14 @@ impl Schedule {
         };
         let mut baseline = std::mem::take(&mut self.baseline);
         save_merged(self, &mut baseline, &path, "schedule", &[]);
+        self.reread(path);
+    }
+
+    /// Take the file as it is now, keeping the hosts (which it never holds).
+    fn reread(&mut self, path: PathBuf) {
+        let hosts = std::mem::take(&mut self.hosts);
         *self = Self::load_from(path, self.today);
+        self.hosts = hosts;
     }
 
     /// Whether the file moved since we last read it (a sync tool wrote it).
@@ -185,13 +248,95 @@ impl Schedule {
     /// moment it is made.
     pub fn reload(&mut self) {
         if let Some(path) = self.path.clone() {
-            *self = Self::load_from(path, self.today);
+            self.reread(path);
         }
     }
 
     /// Tell the schedule the day changed (the app's tick, past midnight).
     pub fn set_today(&mut self, today: NaiveDate) {
+        if today == self.today {
+            return;
+        }
         self.today = today;
+        for (host, tasks) in &mut self.hosts {
+            tasks.rebuild(host, today);
+        }
+    }
+
+    /// Every task shown: this file's, except those of a host that keeps
+    /// its own, and every such host's.
+    pub fn all(&self) -> impl Iterator<Item = (&String, &Task)> {
+        self.tasks
+            .iter()
+            .filter(|(_, task)| !self.host_owned(&task.project))
+            .chain(self.hosts.values().flat_map(|host| host.view.iter()))
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Task> {
+        match self.home(id)? {
+            Home::Local => self.tasks.get(id),
+            Home::Host(host) => self.hosts.get(&host)?.view.get(id),
+        }
+    }
+
+    /// Whether `key`'s project is on a host that keeps its own tasks.
+    fn host_owned(&self, key: &str) -> bool {
+        split_remote_key(key).is_some_and(|(host, _)| self.hosts.contains_key(host))
+    }
+
+    fn home(&self, id: &str) -> Option<Home> {
+        if let Some((host, _)) = self.hosts.iter().find(|(_, h)| h.view.contains_key(id)) {
+            return Some(Home::Host(host.clone()));
+        }
+        self.tasks
+            .get(id)
+            .filter(|task| !self.host_owned(&task.project))
+            .map(|_| Home::Local)
+    }
+
+    /// Queue `op` for `host` and show it at once.
+    fn queue(&mut self, host: &str, op: Op) {
+        let today = self.today;
+        let Some(tasks) = self.hosts.get_mut(host) else {
+            return;
+        };
+        tasks.mirror.queue(op);
+        tasks.rebuild(host, today);
+    }
+
+    /// File `task` (desktop-keyed) under `id` where its project lives:
+    /// this file, or its host as a whole-task write.
+    fn put(&mut self, id: &str, mut task: Task) {
+        match split_remote_key(&task.project)
+            .filter(|(host, _)| self.hosts.contains_key(*host))
+            .map(|(host, dir)| (host.to_string(), dir.to_string()))
+        {
+            Some((host, dir)) => {
+                task.project = dir;
+                self.queue(
+                    &host,
+                    Op::SetTask {
+                        id: id.to_string(),
+                        task,
+                    },
+                );
+            }
+            None => {
+                self.tasks.insert(id.to_string(), task);
+                self.save();
+            }
+        }
+    }
+
+    fn take_out(&mut self, id: &str, home: Home) {
+        match home {
+            Home::Local => {
+                if self.tasks.remove(id).is_some() {
+                    self.save();
+                }
+            }
+            Home::Host(host) => self.queue(&host, Op::RemoveTask { id: id.to_string() }),
+        }
     }
 
     /// Add a task; returns its id.
@@ -206,22 +351,39 @@ impl Schedule {
         let mut stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
-        while self.tasks.contains_key(&format!("{stamp:x}")) {
+        while self.tasks.contains_key(&format!("{stamp:x}"))
+            || self.get(&format!("{stamp:x}")).is_some()
+        {
             stamp += 1;
         }
         let id = format!("{stamp:x}");
-        self.tasks.insert(
-            id.clone(),
-            Task {
-                project: project.to_string(),
-                title: title.trim().to_string(),
-                notes: stored_notes(notes),
-                date: date.format(DATE_FORMAT).to_string(),
-                time: time.map(|t| t.format(TIME_FORMAT).to_string()),
-                done: None,
-            },
-        );
-        self.save();
+        let task = Task {
+            project: project.to_string(),
+            title: title.trim().to_string(),
+            notes: stored_notes(notes),
+            date: date.format(DATE_FORMAT).to_string(),
+            time: time.map(|t| t.format(TIME_FORMAT).to_string()),
+            done: None,
+        };
+        match split_remote_key(project).filter(|(host, _)| self.hosts.contains_key(*host)) {
+            Some((host, dir)) => {
+                let (host, dir) = (host.to_string(), dir.to_string());
+                self.queue(
+                    &host,
+                    Op::AddTask {
+                        id: id.clone(),
+                        task: Task {
+                            project: dir,
+                            ..task
+                        },
+                    },
+                );
+            }
+            None => {
+                self.tasks.insert(id.clone(), task);
+                self.save();
+            }
+        }
         id
     }
 
@@ -235,43 +397,218 @@ impl Schedule {
         time: Option<NaiveTime>,
         notes: &str,
     ) -> bool {
-        let Some(task) = self.tasks.get_mut(id) else {
+        let (Some(home), Some(old)) = (self.home(id), self.get(id).cloned()) else {
             return false;
         };
-        task.project = project.to_string();
-        task.title = title.trim().to_string();
-        task.notes = stored_notes(notes);
-        task.date = date.format(DATE_FORMAT).to_string();
-        task.time = time.map(|t| t.format(TIME_FORMAT).to_string());
-        self.save();
+        let task = Task {
+            project: project.to_string(),
+            title: title.trim().to_string(),
+            notes: stored_notes(notes),
+            date: date.format(DATE_FORMAT).to_string(),
+            time: time.map(|t| t.format(TIME_FORMAT).to_string()),
+            done: old.done,
+        };
+        // Moved to a project that lives elsewhere (this file ↔ a host, or
+        // another host): out of the old home first, keeping its id.
+        let host_of = |key: &str| {
+            split_remote_key(key)
+                .map(|(host, _)| host.to_string())
+                .filter(|host| self.hosts.contains_key(host))
+        };
+        if host_of(&old.project) != host_of(project) {
+            self.take_out(id, home);
+        }
+        self.put(id, task);
         true
     }
 
     /// Tick a task off, or open it again. False if it is gone.
     pub fn set_done(&mut self, id: &str, done: bool) -> bool {
         let today = self.today.format(DATE_FORMAT).to_string();
-        let Some(task) = self.tasks.get_mut(id) else {
-            return false;
-        };
-        task.done = done.then_some(today);
-        self.save();
-        true
+        let done = done.then_some(today);
+        match self.home(id) {
+            None => false,
+            Some(Home::Host(host)) => {
+                self.queue(
+                    &host,
+                    Op::SetDone {
+                        id: id.to_string(),
+                        done,
+                    },
+                );
+                true
+            }
+            Some(Home::Local) => {
+                if let Some(task) = self.tasks.get_mut(id) {
+                    task.done = done;
+                }
+                self.save();
+                true
+            }
+        }
     }
 
     pub fn remove(&mut self, id: &str) -> bool {
-        let removed = self.tasks.remove(id).is_some();
-        if removed {
-            self.save();
-        }
-        removed
+        let Some(home) = self.home(id) else {
+            return false;
+        };
+        self.take_out(id, home);
+        true
     }
 
-    /// Drop every task of a project that left the workspace.
+    /// Drop every task of a project that left the workspace — on its host
+    /// too, when the host keeps its own.
     pub fn forget_project(&mut self, key: &str) {
+        if let Some((host, dir)) = split_remote_key(key)
+            .filter(|(host, _)| self.hosts.contains_key(*host))
+            .map(|(host, dir)| (host.to_string(), dir.to_string()))
+        {
+            self.queue(&host, Op::ForgetProject { dir });
+        }
         let before = self.tasks.len();
         self.tasks.retain(|_, task| task.project != key);
         if self.tasks.len() != before {
             self.save();
+        }
+    }
+
+    /// Start taking `host`'s tasks from its own file: a connect's answer,
+    /// or the copy cached from an earlier run. Unconfirmed changes are kept
+    /// and replayed over it. From now on this file's tasks for the host are
+    /// hidden.
+    pub fn adopt_host(&mut self, host: &str, state: HostState) {
+        let today = self.today;
+        let tasks = self.hosts.entry(host.to_string()).or_default();
+        tasks.mirror.adopt(state);
+        tasks.rebuild(host, today);
+        self.prune_host(host);
+    }
+
+    /// The host answered: `state` replaces what it confirmed unless it is
+    /// older (answers can cross), and the ops up to `acked` are done.
+    pub fn host_answered(&mut self, host: &str, state: HostState, acked: Option<u64>) {
+        let today = self.today;
+        let Some(tasks) = self.hosts.get_mut(host) else {
+            return;
+        };
+        tasks.mirror.answered(state, acked);
+        tasks.rebuild(host, today);
+        self.prune_host(host);
+    }
+
+    /// The ops handed to the worker up to `through` did not reach `host`:
+    /// they are dropped and the screen goes back to what the host holds.
+    /// Returns how many changes were lost.
+    pub fn host_refused(&mut self, host: &str, through: u64) -> usize {
+        let today = self.today;
+        let Some(tasks) = self.hosts.get_mut(host) else {
+            return 0;
+        };
+        let lost = tasks.mirror.refused(through);
+        tasks.rebuild(host, today);
+        lost
+    }
+
+    /// The changes for `host` not yet handed to the worker, marked handed:
+    /// `(last sequence number, ops)` — the number goes back with the answer.
+    pub fn take_host_ops(&mut self, host: &str) -> Option<(u64, Vec<Op>)> {
+        self.hosts.get_mut(host)?.mirror.take()
+    }
+
+    /// Whether `host` keeps its own tasks.
+    pub fn owns_host(&self, host: &str) -> bool {
+        self.hosts.contains_key(host)
+    }
+
+    /// Right after [`Self::adopt_host`] for a host this file still held the
+    /// tasks of: send what changed here since `first` (what the connect
+    /// started the host from) — a task added, edited, ticked or removed
+    /// while the connect was under way went to this file, which is hidden
+    /// for the host from now on. Only the difference from `first`, so a
+    /// change another client made on the host is never undone.
+    pub fn carry_local_changes(&mut self, host: &str, first: &HostState) {
+        let now = self.local_tasks_for(host);
+        let mut ops: Vec<Op> = now
+            .tasks
+            .iter()
+            .filter(|(id, task)| first.tasks.get(*id) != Some(*task))
+            .map(|(id, task)| Op::SetTask {
+                id: id.clone(),
+                task: task.clone(),
+            })
+            .collect();
+        ops.extend(
+            first
+                .tasks
+                .keys()
+                .filter(|id| !now.tasks.contains_key(*id))
+                .map(|id| Op::RemoveTask { id: id.clone() }),
+        );
+        for op in ops {
+            self.queue(host, op);
+        }
+    }
+
+    /// Whether `host` has changes not yet handed to the worker.
+    pub fn has_host_ops(&self, host: &str) -> bool {
+        self.hosts
+            .get(host)
+            .is_some_and(|tasks| tasks.mirror.has_unsent())
+    }
+
+    /// Hosts that keep their own tasks.
+    pub fn owned_hosts(&self) -> impl Iterator<Item = &str> {
+        self.hosts.keys().map(String::as_str)
+    }
+
+    /// What `host` last confirmed (for the offline copy).
+    pub fn host_confirmed(&self, host: &str) -> Option<&HostState> {
+        self.hosts.get(host).map(|tasks| tasks.mirror.confirmed())
+    }
+
+    /// This file's tasks for `host`, as the host's file keeps them — what a
+    /// host that has none yet is started from.
+    pub fn local_tasks_for(&self, host: &str) -> HostState {
+        let tasks = self
+            .tasks
+            .iter()
+            .filter(|(_, task)| !task.expired(self.today))
+            .filter_map(|(id, task)| {
+                let (h, dir) = split_remote_key(&task.project)?;
+                (h == host).then(|| {
+                    (
+                        id.clone(),
+                        Task {
+                            project: dir.to_string(),
+                            ..task.clone()
+                        },
+                    )
+                })
+            })
+            .collect();
+        HostState {
+            tasks,
+            ..HostState::default()
+        }
+    }
+
+    /// Ask a host to drop finished tasks past their keep, once.
+    fn prune_host(&mut self, host: &str) {
+        let today = self.today;
+        let Some(tasks) = self.hosts.get(host) else {
+            return;
+        };
+        let asked = tasks
+            .mirror
+            .pending()
+            .any(|op| matches!(op, Op::Prune { .. }));
+        if !asked && tasks.mirror.confirmed().needs_prune(today) {
+            self.queue(
+                host,
+                Op::Prune {
+                    today: today.format(DATE_FORMAT).to_string(),
+                },
+            );
         }
     }
 
@@ -280,8 +617,7 @@ impl Schedule {
     pub fn listed(&self) -> Vec<(&str, &Task)> {
         let today = self.today.format(DATE_FORMAT).to_string();
         let mut tasks: Vec<(&str, &Task)> = self
-            .tasks
-            .iter()
+            .all()
             .filter(|(_, task)| task.done.as_ref().is_none_or(|done| *done == today))
             .map(|(id, task)| (id.as_str(), task))
             .collect();
@@ -292,8 +628,7 @@ impl Schedule {
     /// A project's open tasks, earliest first.
     pub fn open_for(&self, key: &str) -> Vec<(&str, &Task)> {
         let mut tasks: Vec<(&str, &Task)> = self
-            .tasks
-            .iter()
+            .all()
             .filter(|(_, task)| task.project == key && !task.is_done())
             .map(|(id, task)| (id.as_str(), task))
             .collect();
@@ -304,8 +639,7 @@ impl Schedule {
     /// The project's most pressing open task: the earliest one, which is
     /// the oldest overdue one while anything is overdue.
     pub fn next_for(&self, key: &str) -> Option<(&str, &Task)> {
-        self.tasks
-            .iter()
+        self.all()
             .filter(|(_, task)| task.project == key && !task.is_done())
             .min_by_key(|(_, task)| task.order())
             .map(|(id, task)| (id.as_str(), task))
@@ -315,8 +649,8 @@ impl Schedule {
     /// ones to remind about now. Only tasks with a time: one due "some
     /// time that day" has no moment to interrupt at.
     pub fn came_due(&self, prev: NaiveDateTime, now: NaiveDateTime) -> Vec<&Task> {
-        self.tasks
-            .values()
+        self.all()
+            .map(|(_, task)| task)
             .filter(|task| !task.is_done())
             .filter(|task| match (task.day(), task.clock()) {
                 (Some(day), Some(clock)) => due::came_due(prev, now, day, clock),
@@ -335,13 +669,40 @@ impl Schedule {
 
     /// Open tasks that are late, and open tasks due today that are not.
     pub fn counts(&self, now: NaiveDateTime) -> (usize, usize) {
-        let open = || self.tasks.values().filter(|task| !task.is_done());
+        let open = || {
+            self.all()
+                .map(|(_, task)| task)
+                .filter(|task| !task.is_done())
+        };
         let late = open().filter(|task| task.is_late(now)).count();
         let today = open()
             .filter(|task| task.day() == Some(now.date()) && !task.is_late(now))
             .count();
         (late, today)
     }
+}
+
+/// What an agent is handed when the user sends it a task from the
+/// schedule: the title, the notes, and the id with the way to tick it off,
+/// so the agenda clears itself when the work is done. The tool is named
+/// conditionally — an agent without TuxFlow's MCP server still gets a
+/// task it can do, and a sentence it can ignore.
+pub fn agent_prompt(id: &str, task: &Task) -> String {
+    let mut prompt = task.title.trim().to_string();
+    if let Some(notes) = task
+        .notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        prompt.push_str("\n\n");
+        prompt.push_str(notes);
+    }
+    prompt.push_str(&format!(
+        "\n\n(This is task {id} from the user's TuxFlow schedule. When it is done, \
+         tick it off with the complete_task tool and that id, if you have it.)"
+    ));
+    prompt
 }
 
 /// Notes as the file holds them: trimmed, and absent rather than empty.
@@ -665,5 +1026,190 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         assert!(schedule.edit(&id, "/p", "Same", day(14), Some(at(9, 0)), ""));
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    // ---- a host that keeps its own tasks ----
+
+    const APP: &str = "ssh://vps/srv/app";
+
+    /// A schedule with one local task and one task for `vps` in the file,
+    /// then `vps` folded in from the state its import would have made.
+    fn with_host() -> (tempfile::TempDir, Schedule, String, String) {
+        let (dir, path) = file();
+        let mut schedule = Schedule::load_from(&path, today());
+        let local = schedule.add("/home/me/site", "Local one", day(12), None, "");
+        let remote = schedule.add(APP, "Renew cert", day(14), Some(at(9, 0)), "");
+        let mut first = schedule.local_tasks_for("vps");
+        first.generation = 1;
+        schedule.adopt_host("vps", first);
+        (dir, schedule, local, remote)
+    }
+
+    #[test]
+    fn a_hosts_tasks_are_imported_by_directory_and_shown_by_key() {
+        let (_dir, schedule, _, remote) = with_host();
+        let first = schedule.local_tasks_for("vps");
+        assert_eq!(first.tasks[&remote].project, "/srv/app");
+        // Shown once — the host's copy, the file's own hidden — under the key.
+        assert_eq!(schedule.listed().len(), 2);
+        assert_eq!(schedule.get(&remote).unwrap().project, APP);
+        assert_eq!(schedule.open_for(APP).len(), 1);
+    }
+
+    #[test]
+    fn changes_to_a_hosts_task_become_ops_and_leave_the_file_alone() {
+        let (_dir, mut schedule, _, remote) = with_host();
+        let path = schedule.path.clone().unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        assert!(schedule.set_done(&remote, true));
+        let added = schedule.add(APP, "Rotate keys", day(15), None, "");
+        assert!(schedule.edit(&added, APP, "Rotate all keys", day(16), None, "first"));
+        // Shown at once...
+        assert!(schedule.get(&remote).unwrap().is_done());
+        assert_eq!(schedule.get(&added).unwrap().title, "Rotate all keys");
+        // ...as ops for the host, the file untouched.
+        let (through, ops) = schedule.take_host_ops("vps").unwrap();
+        assert_eq!(through, 3);
+        assert!(
+            matches!(&ops[0], Op::SetDone { id, done: Some(d) } if *id == remote && d == "2026-12-10")
+        );
+        assert!(matches!(&ops[1], Op::AddTask { task, .. } if task.project == "/srv/app"));
+        assert!(
+            matches!(&ops[2], Op::SetTask { task, .. } if task.notes.as_deref() == Some("first"))
+        );
+        assert!(schedule.take_host_ops("vps").is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn the_hosts_answer_confirms_and_unconfirmed_changes_stay_on_top() {
+        let (_dir, mut schedule, _, remote) = with_host();
+        schedule.set_done(&remote, true);
+        let (through, ops) = schedule.take_host_ops("vps").unwrap();
+        schedule.remove(&remote); // after the batch went out
+        let mut host = schedule.host_confirmed("vps").unwrap().clone();
+        host.apply_all(&ops);
+        schedule.host_answered("vps", host.clone(), Some(through));
+        // The removal is not confirmed yet and still shows.
+        assert!(schedule.get(&remote).is_none());
+        // An older answer arriving late changes nothing.
+        let mut stale = host.clone();
+        stale.generation = 0;
+        stale.tasks.clear();
+        schedule.host_answered("vps", stale, None);
+        assert_eq!(schedule.host_confirmed("vps").unwrap(), &host);
+    }
+
+    #[test]
+    fn a_refused_batch_falls_back_to_what_the_host_holds() {
+        let (_dir, mut schedule, _, remote) = with_host();
+        schedule.remove(&remote);
+        let (through, _) = schedule.take_host_ops("vps").unwrap();
+        assert_eq!(schedule.host_refused("vps", through), 1);
+        assert_eq!(schedule.get(&remote).unwrap().title, "Renew cert");
+    }
+
+    #[test]
+    fn moving_a_task_between_this_file_and_a_host_keeps_its_id() {
+        let (_dir, mut schedule, local, _) = with_host();
+        assert!(schedule.edit(&local, APP, "Local one", day(12), None, ""));
+        assert_eq!(schedule.get(&local).unwrap().project, APP);
+        assert!(!schedule.tasks.contains_key(&local));
+        let (_, ops) = schedule.take_host_ops("vps").unwrap();
+        assert!(matches!(&ops[..], [Op::SetTask { id, .. }] if *id == local));
+        // And back.
+        assert!(schedule.edit(&local, "/home/me/site", "Local one", day(12), None, ""));
+        assert_eq!(schedule.tasks[&local].project, "/home/me/site");
+        let (_, ops) = schedule.take_host_ops("vps").unwrap();
+        assert!(matches!(&ops[..], [Op::RemoveTask { id }] if *id == local));
+    }
+
+    #[test]
+    fn a_reload_of_the_file_keeps_the_hosts() {
+        let (_dir, mut schedule, _, remote) = with_host();
+        schedule.reload();
+        schedule.add("/home/me/site", "Another", day(13), None, "");
+        assert_eq!(schedule.get(&remote).unwrap().project, APP);
+        assert_eq!(schedule.listed().len(), 3);
+    }
+
+    #[test]
+    fn forgetting_a_project_on_a_host_tells_the_host() {
+        let (_dir, mut schedule, _, _) = with_host();
+        schedule.forget_project(APP);
+        assert!(schedule.open_for(APP).is_empty());
+        let (_, ops) = schedule.take_host_ops("vps").unwrap();
+        assert!(matches!(&ops[..], [Op::ForgetProject { dir }] if dir == "/srv/app"));
+    }
+
+    #[test]
+    fn a_host_holding_long_finished_tasks_is_asked_to_prune_once() {
+        let (_dir, mut schedule, _, _) = with_host();
+        let mut host = schedule.host_confirmed("vps").unwrap().clone();
+        host.tasks.insert(
+            "old".into(),
+            Task {
+                project: "/srv/app".into(),
+                title: "Done long ago".into(),
+                date: "2026-10-01".into(),
+                done: Some("2026-10-01".into()),
+                ..Task::default()
+            },
+        );
+        host.generation = 2;
+        schedule.host_answered("vps", host.clone(), None);
+        schedule.host_answered("vps", host, None);
+        let (_, ops) = schedule.take_host_ops("vps").unwrap();
+        assert!(matches!(&ops[..], [Op::Prune { today }] if today == "2026-12-10"));
+        // Never shown meanwhile.
+        assert!(schedule.get("old").is_none());
+    }
+
+    #[test]
+    fn remote_keys_split_into_host_and_directory() {
+        assert_eq!(split_remote_key(APP), Some(("vps", "/srv/app")));
+        assert_eq!(split_remote_key("/home/me/site"), None);
+        assert_eq!(split_remote_key("ssh://vps"), None);
+    }
+
+    #[test]
+    fn changes_made_here_while_a_host_connected_are_carried_to_it() {
+        let (dir, path) = file();
+        let _dir = dir;
+        let mut schedule = Schedule::load_from(&path, today());
+        let kept = schedule.add(APP, "Kept", day(14), None, "");
+        let ticked = schedule.add(APP, "Ticked", day(14), None, "");
+        let dropped = schedule.add(APP, "Dropped", day(14), None, "");
+        let first = schedule.local_tasks_for("vps");
+        // Meanwhile, here: one added, one ticked, one removed.
+        let added = schedule.add(APP, "Added meanwhile", day(15), None, "");
+        schedule.set_done(&ticked, true);
+        schedule.remove(&dropped);
+        // And on the host another client already removed "Kept".
+        let mut host = first.clone();
+        host.tasks.remove(&kept);
+        host.generation = 4;
+        schedule.adopt_host("vps", host);
+        schedule.carry_local_changes("vps", &first);
+
+        let (_, ops) = schedule.take_host_ops("vps").unwrap();
+        assert_eq!(ops.len(), 3, "{ops:?}");
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, Op::SetTask { id, .. } if *id == added))
+        );
+        assert!(
+            ops.iter().any(
+                |op| matches!(op, Op::SetTask { id, task } if *id == ticked && task.is_done())
+            )
+        );
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, Op::RemoveTask { id } if *id == dropped))
+        );
+        // The other client's removal stands.
+        assert!(schedule.get(&kept).is_none());
+        assert!(schedule.get(&added).is_some());
     }
 }

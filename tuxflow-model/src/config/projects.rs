@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::persist::{Baseline, config_file, read_toml, save_merged};
+use crate::config::schedule::{remote_key, split_remote_key};
 use crate::config::schema::ProcessConfig;
+use crate::host::{HostProject, HostState, Mirror, Op};
 
 /// Keys moved to `config::state`, dropped from the file on save.
 const RETIRED_KEYS: &[&str] = &["last_used"];
@@ -35,10 +37,11 @@ pub struct SavedProjects {
     #[serde(default)]
     pub expanded: BTreeMap<String, bool>,
     /// Where `last_used` lived before it moved to the machine-local state
-    /// file ([`crate::config::state::LocalState`]). Read once to seed that
-    /// file, never written back — it moved on every start.
+    /// file (core's `config::state::LocalState`). Read once to seed that
+    /// file, never written back — it moved on every start. Read through
+    /// [`Self::legacy_last_used`].
     #[serde(rename = "last_used", default, skip_serializing)]
-    pub(crate) legacy_last_used: BTreeMap<String, u64>,
+    legacy_last_used: BTreeMap<String, u64>,
     /// The file every mutation writes back to, stamped by [`Self::load_from`].
     /// `None` — which is what `default()` gives — means **nowhere**; see
     /// [`Self::save`] for why that is the safe default rather than the real
@@ -55,6 +58,38 @@ pub struct SavedProjects {
     /// machine survive.
     #[serde(skip)]
     baseline: Baseline,
+    /// Hosts that keep their projects' definitions, by the alias in their
+    /// keys (design/host-owned-state.md). A key on one of them reads from
+    /// and writes to the host; this file's entries for it are left as they
+    /// were, frozen, for a TuxFlow that predates the move. Only
+    /// `directories` and `expanded` — how THIS desktop arranges its
+    /// sidebar — stay here for every project.
+    #[serde(skip)]
+    hosts: BTreeMap<String, HostProjects>,
+}
+
+/// One host's projects as this desktop sees them ([`Mirror`]).
+#[derive(Debug, Clone, Default)]
+struct HostProjects {
+    mirror: Mirror,
+    /// The mirror's view by directory, icons as this desktop's
+    /// `ssh://host/path` refs.
+    view: BTreeMap<String, HostProject>,
+}
+
+impl HostProjects {
+    fn rebuild(&mut self, host: &str) {
+        self.view = self
+            .mirror
+            .view()
+            .projects
+            .into_iter()
+            .map(|(dir, mut project)| {
+                project.icon = project.icon.map(|path| remote_key(host, &path));
+                (dir, project)
+            })
+            .collect();
+    }
 }
 
 impl SavedProjects {
@@ -114,6 +149,9 @@ impl SavedProjects {
     /// the top when none of them is listed. A new project lands where it can
     /// be seen, not under the whole workspace.
     pub fn add(&mut self, dir: &str, above: &[String]) {
+        if self.on_host(dir).is_some_and(|p| p.is_none()) {
+            self.send(dir, |dir| Op::AddProject { dir });
+        }
         if !self.directories.iter().any(|d| d == dir) {
             let at = self
                 .directories
@@ -127,6 +165,11 @@ impl SavedProjects {
 
     pub fn remove(&mut self, dir: &str) {
         self.directories.retain(|d| d != dir);
+        self.expanded.remove(dir);
+        if self.send(dir, |dir| Op::RemoveProject { dir }) {
+            self.save();
+            return;
+        }
         self.icons.remove(dir);
         self.names.remove(dir);
         self.process_order.remove(dir);
@@ -138,6 +181,22 @@ impl SavedProjects {
     }
 
     pub fn set_icon(&mut self, dir: &str, icon_path: Option<String>) {
+        if let Some((host, _)) = self.hosted(dir) {
+            // The host keeps the file's path there; anything but a ref to
+            // a file on that host means nothing to its other clients.
+            let icon = match &icon_path {
+                None => None,
+                Some(saved) => match split_remote_key(saved) {
+                    Some((h, path)) if h == host => Some(path.to_string()),
+                    _ => {
+                        log::warn!("not an icon on {host}: {saved}");
+                        return;
+                    }
+                },
+            };
+            self.send(dir, |dir| Op::SetIcon { dir, icon });
+            return;
+        }
         match icon_path {
             Some(path) => {
                 self.icons.insert(dir.to_string(), path);
@@ -150,16 +209,35 @@ impl SavedProjects {
     }
 
     pub fn get_icon(&self, dir: &str) -> Option<&String> {
-        self.icons.get(dir)
+        match self.on_host(dir) {
+            Some(project) => project?.icon.as_ref(),
+            None => self.icons.get(dir),
+        }
     }
 
     pub fn set_name(&mut self, dir: &str, name: &str) {
-        self.names.insert(dir.to_string(), name.to_string());
+        let name = name.to_string();
+        if self.send(dir, |dir| Op::SetName {
+            dir,
+            name: Some(name.clone()),
+        }) {
+            return;
+        }
+        self.names.insert(dir.to_string(), name);
         self.save();
     }
 
     pub fn get_name(&self, dir: &str) -> Option<&String> {
-        self.names.get(dir)
+        match self.on_host(dir) {
+            Some(project) => project?.name.as_ref(),
+            None => self.names.get(dir),
+        }
+    }
+
+    /// The `last_used` map an old file still carried, for seeding the
+    /// machine-local state file once (core's `LocalState::from_legacy`).
+    pub fn legacy_last_used(&self) -> &BTreeMap<String, u64> {
+        &self.legacy_last_used
     }
 
     /// Record the sidebar's open/closed state for these projects, in one
@@ -207,15 +285,28 @@ impl SavedProjects {
     }
 
     pub fn set_process_order(&mut self, dir: &str, order: Vec<String>) {
+        if self.hosted(dir).is_some() {
+            self.send(dir, |dir| Op::SetProcessOrder { dir, order });
+            return;
+        }
         self.process_order.insert(dir.to_string(), order);
         self.save();
     }
 
     pub fn get_process_order(&self, dir: &str) -> Option<&Vec<String>> {
-        self.process_order.get(dir)
+        match self.on_host(dir) {
+            Some(project) => project?.process_order.as_ref(),
+            None => self.process_order.get(dir),
+        }
     }
 
     pub fn add_deleted_process(&mut self, dir: &str, process_name: &str) {
+        if self.send(dir, |dir| Op::MarkDeleted {
+            dir,
+            process: process_name.to_string(),
+        }) {
+            return;
+        }
         let list = self.deleted_processes.entry(dir.to_string()).or_default();
         if !list.iter().any(|n| n == process_name) {
             list.push(process_name.to_string());
@@ -224,6 +315,12 @@ impl SavedProjects {
     }
 
     pub fn unmark_process_deleted(&mut self, dir: &str, process_name: &str) {
+        if self.send(dir, |dir| Op::UnmarkDeleted {
+            dir,
+            process: process_name.to_string(),
+        }) {
+            return;
+        }
         let mut changed = false;
         if let Some(list) = self.deleted_processes.get_mut(dir) {
             let before = list.len();
@@ -241,15 +338,19 @@ impl SavedProjects {
     }
 
     pub fn has_deleted_processes(&self, dir: &str) -> bool {
-        self.deleted_processes
-            .get(dir)
-            .is_some_and(|list| !list.is_empty())
+        self.deleted_list(dir).is_some_and(|list| !list.is_empty())
     }
 
     pub fn is_process_deleted(&self, dir: &str, process_name: &str) -> bool {
-        self.deleted_processes
-            .get(dir)
+        self.deleted_list(dir)
             .is_some_and(|list| list.iter().any(|n| n == process_name))
+    }
+
+    fn deleted_list(&self, dir: &str) -> Option<&Vec<String>> {
+        match self.on_host(dir) {
+            Some(project) => project.map(|p| &p.deleted_processes),
+            None => self.deleted_processes.get(dir),
+        }
     }
 
     /// Drop from a fresh DETECTION list whatever the project's baseline has
@@ -266,6 +367,16 @@ impl SavedProjects {
     /// would walk in on the launch after. Not for an authored `tuxflow.toml`
     /// list — that one IS the user's change.
     pub fn withhold_new_detections(&mut self, dir: &str, detected: &mut Vec<ProcessConfig>) {
+        if let Some(project) = self.on_host(dir) {
+            match project.and_then(|p| p.known_detected.as_ref()) {
+                Some(known) => detected.retain(|c| known.contains(&c.name)),
+                None => {
+                    let names = detected.iter().map(|c| c.name.clone()).collect();
+                    self.send(dir, |dir| Op::RecordBaseline { dir, names });
+                }
+            }
+            return;
+        }
         match self.known_detected.get(dir) {
             Some(known) => detected.retain(|c| known.contains(&c.name)),
             None => {
@@ -277,6 +388,13 @@ impl SavedProjects {
     }
 
     pub fn add_custom_command(&mut self, dir: &str, config: ProcessConfig) {
+        if self.hosted(dir).is_some() {
+            self.send(dir, |dir| Op::PutCommand {
+                dir,
+                command: config,
+            });
+            return;
+        }
         let list = self.custom_commands.entry(dir.to_string()).or_default();
         // Replace if same name exists, otherwise append
         if let Some(existing) = list.iter_mut().find(|c| c.name == config.name) {
@@ -288,10 +406,20 @@ impl SavedProjects {
     }
 
     pub fn get_custom_commands(&self, dir: &str) -> Option<&Vec<ProcessConfig>> {
-        self.custom_commands.get(dir)
+        match self.on_host(dir) {
+            Some(project) => project.map(|p| &p.custom_commands),
+            None => self.custom_commands.get(dir),
+        }
     }
 
     pub fn set_display_name(&mut self, dir: &str, process_name: &str, display_name: &str) {
+        if self.send(dir, |dir| Op::SetDisplayName {
+            dir,
+            process: process_name.to_string(),
+            display_name: display_name.to_string(),
+        }) {
+            return;
+        }
         if let Some(list) = self.custom_commands.get_mut(dir)
             && let Some(cmd) = list.iter_mut().find(|c| c.name == process_name)
         {
@@ -301,10 +429,161 @@ impl SavedProjects {
     }
 
     pub fn remove_custom_command(&mut self, dir: &str, process_name: &str) {
+        if self.send(dir, |dir| Op::RemoveCommand {
+            dir,
+            name: process_name.to_string(),
+        }) {
+            return;
+        }
         if let Some(list) = self.custom_commands.get_mut(dir) {
             list.retain(|c| c.name != process_name);
             self.save();
         }
+    }
+
+    // ---- Hosts that keep their projects' definitions ----
+
+    /// `(host, dir)` when `key`'s project is on a host that keeps them.
+    fn hosted(&self, key: &str) -> Option<(String, String)> {
+        let (host, dir) = split_remote_key(key)?;
+        self.hosts
+            .contains_key(host)
+            .then(|| (host.to_string(), dir.to_string()))
+    }
+
+    /// `None` = not on such a host (read this file); `Some(None)` = on one
+    /// that does not list it.
+    fn on_host(&self, key: &str) -> Option<Option<&HostProject>> {
+        let (host, dir) = split_remote_key(key)?;
+        let projects = self.hosts.get(host)?;
+        Some(projects.view.get(dir))
+    }
+
+    /// Queue the op `make` builds from `key`'s directory, if its project is
+    /// on a host that keeps it; whether it was.
+    fn send(&mut self, key: &str, make: impl FnOnce(String) -> Op) -> bool {
+        let Some((host, dir)) = self.hosted(key) else {
+            return false;
+        };
+        let projects = self.hosts.get_mut(&host).expect("hosted");
+        projects.mirror.queue(make(dir));
+        projects.rebuild(&host);
+        true
+    }
+
+    /// Start reading `host`'s projects from its own file, as a connect
+    /// found it. The first time (this desktop has never done so), this
+    /// file's definitions for the host go with it: [`Op::ImportProjects`]
+    /// adds the ones the host lacks and leaves the rest as the host has
+    /// them. Unconfirmed changes are kept.
+    pub fn adopt_host(&mut self, host: &str, state: HostState) {
+        let first = !self.hosts.contains_key(host);
+        let local = first.then(|| self.local_projects_for(host));
+        let projects = self.hosts.entry(host.to_string()).or_default();
+        projects.mirror.adopt(state);
+        if let Some(local) = local {
+            projects
+                .mirror
+                .queue(Op::ImportProjects { projects: local });
+        }
+        projects.rebuild(host);
+    }
+
+    /// The copy kept from an earlier run, at startup: taken only if the
+    /// host had the definitions by then, and never imports.
+    pub fn adopt_cached(&mut self, host: &str, state: HostState) {
+        if !state.projects_imported {
+            return;
+        }
+        let projects = self.hosts.entry(host.to_string()).or_default();
+        projects.mirror.adopt(state);
+        projects.rebuild(host);
+    }
+
+    /// See `Schedule::host_answered`.
+    pub fn host_answered(&mut self, host: &str, state: HostState, acked: Option<u64>) {
+        if let Some(projects) = self.hosts.get_mut(host) {
+            projects.mirror.answered(state, acked);
+            projects.rebuild(host);
+        }
+    }
+
+    /// See `Schedule::host_refused`.
+    pub fn host_refused(&mut self, host: &str, through: u64) -> usize {
+        let Some(projects) = self.hosts.get_mut(host) else {
+            return 0;
+        };
+        let lost = projects.mirror.refused(through);
+        projects.rebuild(host);
+        lost
+    }
+
+    pub fn take_host_ops(&mut self, host: &str) -> Option<(u64, Vec<Op>)> {
+        self.hosts.get_mut(host)?.mirror.take()
+    }
+
+    pub fn has_host_ops(&self, host: &str) -> bool {
+        self.hosts
+            .get(host)
+            .is_some_and(|projects| projects.mirror.has_unsent())
+    }
+
+    pub fn owns_host(&self, host: &str) -> bool {
+        self.hosts.contains_key(host)
+    }
+
+    pub fn owned_hosts(&self) -> impl Iterator<Item = &str> {
+        self.hosts.keys().map(String::as_str)
+    }
+
+    /// Every project the host lists, as this desktop's keys — which
+    /// projects exist there is the host's to say. None when it does not
+    /// keep them.
+    pub fn host_members(&self, host: &str) -> Option<Vec<String>> {
+        let projects = self.hosts.get(host)?;
+        Some(
+            projects
+                .view
+                .keys()
+                .map(|dir| remote_key(host, dir))
+                .collect(),
+        )
+    }
+
+    /// One hosted project's definition as it reads now; for telling which
+    /// loaded projects another client changed.
+    pub fn host_project(&self, key: &str) -> Option<&HostProject> {
+        self.on_host(key).flatten()
+    }
+
+    /// This file's definitions for `host`'s projects in `directories`, as
+    /// the host keeps them: by directory, icons as paths on the host (a
+    /// ref to another host, or a legacy cache path, means nothing there).
+    pub fn local_projects_for(&self, host: &str) -> BTreeMap<String, HostProject> {
+        self.directories
+            .iter()
+            .filter_map(|key| {
+                let (h, dir) = split_remote_key(key)?;
+                (h == host).then_some((key, dir))
+            })
+            .map(|(key, dir)| {
+                let icon = self
+                    .icons
+                    .get(key)
+                    .and_then(|saved| split_remote_key(saved))
+                    .filter(|(h, _)| *h == host)
+                    .map(|(_, path)| path.to_string());
+                let project = HostProject {
+                    name: self.names.get(key).cloned(),
+                    icon,
+                    process_order: self.process_order.get(key).cloned(),
+                    deleted_processes: self.deleted_processes.get(key).cloned().unwrap_or_default(),
+                    known_detected: self.known_detected.get(key).cloned(),
+                    custom_commands: self.custom_commands.get(key).cloned().unwrap_or_default(),
+                };
+                (dir.to_string(), project)
+            })
+            .collect()
     }
 }
 
@@ -396,6 +675,124 @@ mod tests {
 
         saved.add("/p/one", &[]);
         assert!(file.exists(), "a setter on a bound instance must persist");
+    }
+
+    fn hosted_state() -> HostState {
+        let mut state = HostState::default();
+        state.apply_all(&[Op::ImportProjects {
+            projects: BTreeMap::from([(
+                "/srv/app".to_string(),
+                HostProject {
+                    name: Some("On the host".into()),
+                    icon: Some("/srv/app/logo.svg".into()),
+                    ..HostProject::default()
+                },
+            )]),
+        }]);
+        state
+    }
+
+    #[test]
+    fn a_hosted_project_reads_and_writes_through_its_host() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("projects.toml");
+        let mut saved = SavedProjects::load_from(&file);
+        saved.add("ssh://vps/srv/app", &[]);
+        saved.set_name("ssh://vps/srv/app", "Frozen here");
+        saved.adopt_host("vps", hosted_state());
+        // The first adopt sends this file's definitions along; the host's own win.
+        let (imported, first) = saved.take_host_ops("vps").expect("the import");
+        assert!(matches!(&first[..], [Op::ImportProjects { .. }]));
+        saved.host_answered("vps", hosted_state(), Some(imported));
+
+        assert_eq!(
+            saved.get_name("ssh://vps/srv/app").map(String::as_str),
+            Some("On the host")
+        );
+        // Icons cross as paths on the host, and read back as this desktop's refs.
+        assert_eq!(
+            saved.get_icon("ssh://vps/srv/app").map(String::as_str),
+            Some("ssh://vps/srv/app/logo.svg")
+        );
+
+        saved.set_name("ssh://vps/srv/app", "Renamed");
+        saved.set_icon(
+            "ssh://vps/srv/app",
+            Some("ssh://vps/srv/app/new.png".into()),
+        );
+        // Shown at once …
+        assert_eq!(
+            saved.get_name("ssh://vps/srv/app").map(String::as_str),
+            Some("Renamed")
+        );
+        // … and sent as ops, the icon as the host's own path.
+        let (through, ops) = saved.take_host_ops("vps").expect("ops");
+        assert_eq!(
+            ops[1],
+            Op::SetIcon {
+                dir: "/srv/app".into(),
+                icon: Some("/srv/app/new.png".into()),
+            }
+        );
+        // This file keeps what it had, for a TuxFlow from before the move.
+        let reloaded = SavedProjects::load_from(&file);
+        assert_eq!(
+            reloaded.get_name("ssh://vps/srv/app").map(String::as_str),
+            Some("Frozen here")
+        );
+
+        // A refusal takes the change back.
+        assert_eq!(saved.host_refused("vps", through), 2);
+        assert_eq!(
+            saved.get_name("ssh://vps/srv/app").map(String::as_str),
+            Some("On the host")
+        );
+    }
+
+    #[test]
+    fn the_first_adopt_brings_this_files_definitions_as_the_host_keeps_them() {
+        let mut saved = SavedProjects::default();
+        saved.add("ssh://vps/srv/app", &[]);
+        saved.add("ssh://other/srv/app", &[]);
+        saved.add("/home/me/site", &[]);
+        saved.set_name("ssh://vps/srv/app", "App");
+        saved.set_icon(
+            "ssh://vps/srv/app",
+            Some("ssh://vps/srv/app/logo.svg".into()),
+        );
+        saved.add_custom_command(
+            "ssh://vps/srv/app",
+            toml::from_str("name = \"dev\"\ncommand = \"npm run dev\"\n").unwrap(),
+        );
+
+        let local = saved.local_projects_for("vps");
+        assert_eq!(local.keys().collect::<Vec<_>>(), ["/srv/app"]);
+        assert_eq!(local["/srv/app"].icon.as_deref(), Some("/srv/app/logo.svg"));
+        assert_eq!(local["/srv/app"].custom_commands[0].name, "dev");
+
+        saved.adopt_host("vps", HostState::default());
+        assert_eq!(
+            saved.host_members("vps"),
+            Some(vec!["ssh://vps/srv/app".to_string()])
+        );
+        assert_eq!(
+            saved.get_name("ssh://vps/srv/app").map(String::as_str),
+            Some("App")
+        );
+        // Another host, and local projects, stay with this file.
+        assert_eq!(saved.host_members("other"), None);
+        saved.set_name("/home/me/site", "Site");
+        assert!(!saved.has_host_ops("other"));
+    }
+
+    #[test]
+    fn a_cached_copy_from_before_the_move_is_not_taken() {
+        let mut saved = SavedProjects::default();
+        saved.adopt_cached("vps", HostState::default());
+        assert!(!saved.owns_host("vps"));
+        saved.adopt_cached("vps", hosted_state());
+        assert!(saved.owns_host("vps"));
+        assert!(!saved.has_host_ops("vps"), "a cached copy never imports");
     }
 
     /// The `path` field is plumbing and must never reach the file — an

@@ -58,9 +58,20 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# The binary TuxFlow uploads to remote hosts (never run here). Optional: a
+# checkout without the musl build installs without it, and hosts then keep
+# their data on the desktop as before.
+HOST_BIN="$PREFIX/lib/tuxflow/host/x86_64/tuxflow-host"
+host_src() {
+    for candidate in "$SCRIPT_DIR/tuxflow-host-x86_64" "$REPO/target/x86_64-unknown-linux-musl/release/tuxflow-host"; do
+        if [ -f "$candidate" ]; then echo "$candidate"; return; fi
+    done
+}
+
 FILES=(
     "$PREFIX/bin/tuxflow"
     "$PREFIX/bin/tuxflow-mcp"
+    "$HOST_BIN"
     "$PREFIX/share/applications/com.tuxflow.TuxFlow.desktop"
     "$PREFIX/share/metainfo/com.tuxflow.TuxFlow.metainfo.xml"
     "$PREFIX/share/icons/hicolor/scalable/apps/com.tuxflow.TuxFlow.svg"
@@ -90,6 +101,11 @@ echo "Installing TuxFlow to $PREFIX..."
 
 install -Dm755 "$(src tuxflow)" "$PREFIX/bin/tuxflow"
 install -Dm755 "$(src tuxflow-mcp)" "$PREFIX/bin/tuxflow-mcp"
+if [ -n "$(host_src)" ]; then
+    install -Dm755 "$(host_src)" "$HOST_BIN"
+else
+    echo "Note: no tuxflow-host build found (make host); remote hosts keep their data on this desktop."
+fi
 install -Dm644 "$(src com.tuxflow.TuxFlow.desktop)" "$PREFIX/share/applications/com.tuxflow.TuxFlow.desktop"
 install -Dm644 "$(src com.tuxflow.TuxFlow.metainfo.xml)" "$PREFIX/share/metainfo/com.tuxflow.TuxFlow.metainfo.xml"
 install -Dm644 "$(src com.tuxflow.TuxFlow.svg)" "$PREFIX/share/icons/hicolor/scalable/apps/com.tuxflow.TuxFlow.svg"

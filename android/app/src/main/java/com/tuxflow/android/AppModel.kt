@@ -22,12 +22,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.userauth.UserAuthException
 import java.io.File
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.time.LocalDate
+import java.time.LocalDateTime
 
 sealed interface Screen {
     data object Setup : Screen
@@ -221,6 +225,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             problem = null
             lastGood = System.currentTimeMillis()
             fetchIcons()
+            loadTasks(r)
             true
         } catch (e: HostKeyProblem) {
             hostKey = e
@@ -278,6 +283,172 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     continue
                 }
                 icons[hash] = bitmap.asImageBitmap()
+            }
+        }
+    }
+
+    // ---- Tasks (Tasks.kt; the host's own, through --state / --apply) ----
+
+    /** The host's tasks as last read; null where the server keeps none (no "tasks" in "can"). */
+    var tasks by mutableStateOf<HostSnapshot?>(null)
+        private set
+
+    /** [tasks] digested for the screens at the last look at the clock. */
+    var agenda by mutableStateOf<Agenda?>(null)
+        private set
+
+    /** Whether the server offers tasks at all. */
+    val hasTasks: Boolean get() = list?.has("tasks") == true
+
+    /** The agenda, drawn over the list as Settings is, so the list keeps polling beneath it. */
+    var agendaOpen by mutableStateOf(false)
+        private set
+
+    /** The task whose sheet is open, by id. */
+    var taskOpen by mutableStateOf<String?>(null)
+        private set
+
+    /** The Add sheet, and the project it starts on (a directory), or null while it is closed. */
+    var adding by mutableStateOf<String?>(null)
+        private set
+
+    fun openAgenda() {
+        agendaOpen = true
+    }
+
+    fun closeAgenda() {
+        agendaOpen = false
+    }
+
+    fun openTask(id: String) {
+        taskOpen = id
+    }
+
+    fun closeTask() {
+        taskOpen = null
+    }
+
+    /** [project]: the directory the form starts on; "" for the first one listed. */
+    fun startAdding(project: String = "") {
+        adding = project
+    }
+
+    fun cancelAdding() {
+        adding = null
+    }
+
+    /** Changes go to the host one batch at a time, in the order they were made. */
+    private val applying = Mutex()
+
+    private suspend fun loadTasks(r: Remote) {
+        val l = list ?: return
+        if (!l.has("tasks")) {
+            tasks = null
+            agenda = null
+            return
+        }
+        try {
+            // Nothing comes back while the generation has not moved.
+            r.tasks(tasks?.state?.generation)?.let { showTasks(it) } ?: rebuildAgenda()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The agent list is what the banner speaks for; the tasks keep their last reading.
+            rebuildAgenda()
+        }
+    }
+
+    private fun showTasks(snapshot: HostSnapshot) {
+        tasks = snapshot.takeIf { it.exists }
+        rebuildAgenda()
+    }
+
+    /** Also on every poll: "overdue" and "today" move with the clock. */
+    private fun rebuildAgenda() {
+        agenda = tasks?.let { Agenda(it.state.tasks, LocalDateTime.now()) }
+    }
+
+    /** Projects a task can be added to: the list's, then any that only tasks name. */
+    fun taskProjects(): List<Pair<String, String>> {
+        val named = list?.projects(lastOpened)?.map { it.dir to it.name }.orEmpty()
+        val known = named.map { it.first }.toSet()
+        val others = tasks?.state?.tasks?.values?.map { it.project }?.filter { it.isNotEmpty() && it !in known }?.distinct().orEmpty()
+        return named + others.map { it to projectName(it) }
+    }
+
+    /** A project's name by its directory: its agents', else the directory's own. */
+    fun projectName(dir: String): String =
+        list?.agents?.firstOrNull { it.dir == dir }?.project ?: dir.trimEnd('/').substringAfterLast('/')
+
+    fun setDone(id: String, done: Boolean) {
+        change(TaskOp.SetDone(id, if (done) LocalDate.now().toString() else null))
+    }
+
+    fun removeTask(id: String) {
+        if (taskOpen == id) taskOpen = null
+        change(TaskOp.Remove(id))
+    }
+
+    fun addTask(project: String, title: String, notes: String, date: LocalDate, time: java.time.LocalTime?) {
+        adding = null
+        val task = HostTask(
+            project = project,
+            title = title.trim(),
+            notes = notes.trim().ifEmpty { null },
+            date = date.toString(),
+            time = time?.let(Due.TIME::format),
+        )
+        change(TaskOp.Add(TaskOp.newId(), task))
+    }
+
+    /** Shown at once, then whatever the host answers; a refusal says so and reads the host again. */
+    private fun change(op: TaskOp) {
+        val r = remote ?: return
+        val shown = tasks ?: return
+        tasks = shown.copy(state = shown.state.copy(tasks = op.appliedTo(shown.state.tasks)))
+        rebuildAgenda()
+        viewModelScope.launch {
+            applying.withLock {
+                try {
+                    showTasks(r.apply(listOf(op)))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Toast.makeText(getApplication(), "The change did not reach ${server?.label ?: "the server"}: ${describe(e)}", Toast.LENGTH_LONG).show()
+                    try {
+                        r.tasks(null)?.let { showTasks(it) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The task typed into [agent] (running) as the desktop's task card hands
+     * one over: the prompt the host built (title, notes, how to tick it off),
+     * one paste and Enter; then its terminal, to see it taken up.
+     */
+    fun handTask(id: String, agent: Agent) {
+        val r = remote ?: return
+        val prompt = tasks?.prompts?.get(id) ?: tasks?.state?.tasks?.get(id)?.title ?: return
+        if (prompt.toByteArray().size > SEND_MAX) {
+            Toast.makeText(getApplication(), "This task is too long to hand over from the phone.", Toast.LENGTH_LONG).show()
+            return
+        }
+        taskOpen = null
+        agendaOpen = false
+        viewModelScope.launch {
+            try {
+                val sid = liveId(r, agent) ?: throw RemoteError("${agent.title} is not running any more.")
+                r.send(sid, QuickReply(label = "task", text = prompt))
+                open(agent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(getApplication(), "The task did not reach ${agent.title}: ${describe(e)}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -534,6 +705,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         remote?.disconnect()
     }
 }
+
+/** The picker's SEND_MAX: the most `--send text` takes. */
+private const val SEND_MAX = 4096
 
 /** The list's own preferences: which project was opened last. */
 private const val LIST_PREFS = "list"

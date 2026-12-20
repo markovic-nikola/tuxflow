@@ -1,5 +1,5 @@
 [workspace]
-members = ["tuxflow-core", "vendor/iced_term", "e2e"]
+members = ["tuxflow-model", "tuxflow-host", "tuxflow-core", "vendor/iced_term", "e2e"]
 # The spike is a frozen record with its own lockfile; it consumes
 # vendor/iced_term as an external path dep.
 exclude = ["spike"]
@@ -84,6 +84,13 @@ assets = [
 	[
 		"target/release/tuxflow-mcp",
 		"usr/bin/",
+		"755",
+	],
+	# Not run here: uploaded to remote hosts (design/host-owned-state.md).
+	# Static musl, built by `make host` / release.yml.
+	[
+		"target/x86_64-unknown-linux-musl/release/tuxflow-host",
+		"usr/lib/tuxflow/host/x86_64/",
 		"755",
 	],
 	[

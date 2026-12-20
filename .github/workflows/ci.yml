@@ -40,14 +40,25 @@ jobs:
       - name: Run tests
         run: cargo test --all
 
-      # What release.yml ships to remote hosts: caught here rather than by a
-      # release tag that fails half-way.
-      - name: Build host binary (static x86_64)
+  # What release.yml ships — release binaries, the static tuxflow-host, the
+  # .deb and the tarball — built by the release's own steps, so packaging
+  # fails here rather than at a release tag (as v0.2.62 did). A job of its
+  # own, beside the check.
+  package:
+    name: Package (.deb + tarball)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and package
+        uses: ./.github/actions/package
+        with:
+          version: ci
+
+      - name: List what would ship
         run: |
-          rustup target add x86_64-unknown-linux-musl
-          sudo apt-get install -y musl-tools
-          make host
-          ls -l target/release/tuxflow-host-x86_64
+          dpkg-deb -c target/debian/*.deb | grep -E 'usr/(bin|lib)/'
+          tar tzf tuxflow-ci-x86_64-linux.tar.gz
 
   # The release binary driven under Xvfb, local and remote (scripts/e2e.sh,
   # e2e/src/lib.rs). A job of its own, so a slow or failing e2e run never

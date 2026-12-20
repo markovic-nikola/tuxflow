@@ -17,55 +17,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-release-
-
-      - name: Build release binaries
-        run: cargo build --release -p tuxflow
-
-      # The binary the desktop installs on each remote host
-      # (design/host-owned-state.md): static, so it runs on any x86_64 Linux
-      # whatever its libc. x86_64 only for now.
-      - name: Build host binary (static x86_64)
-        run: |
-          rustup target add x86_64-unknown-linux-musl
-          sudo apt-get install -y musl-tools
-          make host
-
-      - name: Install cargo-deb
-        run: cargo install cargo-deb
-
-      - name: Build .deb package
-        run: cargo deb --no-build
-
       - name: Extract version from tag
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Create release archive
-        run: |
-          ARCHIVE_DIR="tuxflow-${{ steps.version.outputs.version }}-x86_64-linux"
-          mkdir -p "$ARCHIVE_DIR"
-          cp target/release/tuxflow "$ARCHIVE_DIR/"
-          cp target/release/tuxflow-mcp "$ARCHIVE_DIR/"
-          cp target/release/tuxflow-host-x86_64 "$ARCHIVE_DIR/"
-          cp data/com.tuxflow.TuxFlow.desktop "$ARCHIVE_DIR/"
-          cp data/com.tuxflow.TuxFlow.metainfo.xml "$ARCHIVE_DIR/"
-          cp data/icons/hicolor/scalable/apps/com.tuxflow.TuxFlow.svg "$ARCHIVE_DIR/"
-          cp LICENSE-MIT "$ARCHIVE_DIR/"
-          cp README.md "$ARCHIVE_DIR/"
-          cp scripts/install.sh "$ARCHIVE_DIR/"
-          tar czf "${ARCHIVE_DIR}.tar.gz" "$ARCHIVE_DIR"
+      # The same steps as ci.yml's package job runs on every push.
+      - name: Build and package
+        uses: ./.github/actions/package
+        with:
+          version: ${{ steps.version.outputs.version }}
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3

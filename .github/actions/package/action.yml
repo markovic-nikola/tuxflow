@@ -1,0 +1,68 @@
+# What a release ships, built the way the release builds it: the app, the
+# static tuxflow-host the desktop installs on remote hosts, the .deb and the
+# tarball. Shared by release.yml and ci.yml's package job, so packaging is
+# checked on every push instead of first failing at a release tag (v0.2.62
+# stopped at the .deb step, which nothing had run before).
+name: Package
+description: Release binaries, the static host binary, the .deb and the tarball
+inputs:
+  version:
+    description: Version named in the tarball (tuxflow-<version>-x86_64-linux.tar.gz)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    # One key for CI and releases: a tag's run can read main's caches, so
+    # CI's package job keeps the release's build warm.
+    - name: Cache cargo
+      uses: actions/cache@v5
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: ${{ runner.os }}-cargo-release-
+
+    - name: Build release binaries
+      shell: bash
+      run: cargo build --release -p tuxflow
+
+    # The binary the desktop installs on each remote host
+    # (design/host-owned-state.md): static, so it runs on any x86_64 Linux
+    # whatever its libc. x86_64 only for now.
+    - name: Build host binary (static x86_64)
+      shell: bash
+      run: |
+        rustup target add x86_64-unknown-linux-musl
+        sudo apt-get install -y musl-tools
+        make host
+
+    - name: Install cargo-deb
+      shell: bash
+      run: cargo install cargo-deb
+
+    - name: Build .deb package
+      shell: bash
+      run: cargo deb --no-build
+
+    - name: Create release archive
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        ARCHIVE_DIR="tuxflow-${VERSION}-x86_64-linux"
+        mkdir -p "$ARCHIVE_DIR"
+        cp target/release/tuxflow "$ARCHIVE_DIR/"
+        cp target/release/tuxflow-mcp "$ARCHIVE_DIR/"
+        cp target/release/tuxflow-host-x86_64 "$ARCHIVE_DIR/"
+        cp data/com.tuxflow.TuxFlow.desktop "$ARCHIVE_DIR/"
+        cp data/com.tuxflow.TuxFlow.metainfo.xml "$ARCHIVE_DIR/"
+        cp data/icons/hicolor/scalable/apps/com.tuxflow.TuxFlow.svg "$ARCHIVE_DIR/"
+        cp LICENSE-MIT "$ARCHIVE_DIR/"
+        cp README.md "$ARCHIVE_DIR/"
+        cp scripts/install.sh "$ARCHIVE_DIR/"
+        tar czf "${ARCHIVE_DIR}.tar.gz" "$ARCHIVE_DIR"

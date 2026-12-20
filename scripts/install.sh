@@ -63,7 +63,7 @@ done
 # their data on the desktop as before.
 HOST_BIN="$PREFIX/lib/tuxflow/host/x86_64/tuxflow-host"
 host_src() {
-    for candidate in "$SCRIPT_DIR/tuxflow-host-x86_64" "$REPO/target/x86_64-unknown-linux-musl/release/tuxflow-host"; do
+    for candidate in "$SCRIPT_DIR/tuxflow-host-x86_64" "$REPO/target/release/tuxflow-host-x86_64"; do
         if [ -f "$candidate" ]; then echo "$candidate"; return; fi
     done
 }

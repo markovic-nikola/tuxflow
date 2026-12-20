@@ -19,8 +19,12 @@ build: ## Debug build (tuxflow + tuxflow-mcp)
 build-release: ## Release build
 	cargo build --release
 
-host: ## The static binary TuxFlow uploads to remote hosts (needs: rustup target add x86_64-unknown-linux-musl)
+host: ## The static binary TuxFlow uploads to remote hosts, staged as target/release/tuxflow-host-x86_64 (needs: rustup target add x86_64-unknown-linux-musl)
 	cargo build --release -p tuxflow-host --target x86_64-unknown-linux-musl
+	@# Staged where cargo-deb takes built files from (it refuses a target
+	@# triple in an asset path) and under the name the tarball ships it by.
+	mkdir -p target/release
+	cp target/x86_64-unknown-linux-musl/release/tuxflow-host target/release/tuxflow-host-x86_64
 
 test: ## Run every test in the workspace
 	cargo test --all

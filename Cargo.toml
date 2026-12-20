@@ -87,10 +87,11 @@ assets = [
 		"755",
 	],
 	# Not run here: uploaded to remote hosts (design/host-owned-state.md).
-	# Static musl, built by `make host` / release.yml.
+	# Static musl, built and staged here by `make host` (release.yml):
+	# cargo-deb refuses a target triple in an asset path.
 	[
-		"target/x86_64-unknown-linux-musl/release/tuxflow-host",
-		"usr/lib/tuxflow/host/x86_64/",
+		"target/release/tuxflow-host-x86_64",
+		"usr/lib/tuxflow/host/x86_64/tuxflow-host",
 		"755",
 	],
 	[

@@ -40,7 +40,7 @@ jobs:
         run: |
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get install -y musl-tools
-          cargo build --release -p tuxflow-host --target x86_64-unknown-linux-musl
+          make host
 
       - name: Install cargo-deb
         run: cargo install cargo-deb
@@ -58,7 +58,7 @@ jobs:
           mkdir -p "$ARCHIVE_DIR"
           cp target/release/tuxflow "$ARCHIVE_DIR/"
           cp target/release/tuxflow-mcp "$ARCHIVE_DIR/"
-          cp target/x86_64-unknown-linux-musl/release/tuxflow-host "$ARCHIVE_DIR/tuxflow-host-x86_64"
+          cp target/release/tuxflow-host-x86_64 "$ARCHIVE_DIR/"
           cp data/com.tuxflow.TuxFlow.desktop "$ARCHIVE_DIR/"
           cp data/com.tuxflow.TuxFlow.metainfo.xml "$ARCHIVE_DIR/"
           cp data/icons/hicolor/scalable/apps/com.tuxflow.TuxFlow.svg "$ARCHIVE_DIR/"

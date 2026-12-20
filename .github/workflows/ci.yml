@@ -46,8 +46,8 @@ jobs:
         run: |
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get install -y musl-tools
-          cargo build --release -p tuxflow-host --target x86_64-unknown-linux-musl
-          ls -l target/x86_64-unknown-linux-musl/release/tuxflow-host
+          make host
+          ls -l target/release/tuxflow-host-x86_64
 
   # The release binary driven under Xvfb, local and remote (scripts/e2e.sh,
   # e2e/src/lib.rs). A job of its own, so a slow or failing e2e run never

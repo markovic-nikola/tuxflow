@@ -290,6 +290,10 @@ to it:
 3. `import` is refused once the file exists. So when two desktops race,
    one imports and the other just reads, and a second desktop never pushes
    its older copy over the first's.
+   A host whose file predates project definitions (imported by phase 2 for
+   tasks alone) gets them through `ImportProjects` instead, sent once by
+   each desktop that finds the host keeping projects: it adds the projects
+   the host lacks and never touches one it has.
 4. From then on the desktop ignores its `projects.toml` and `schedule.toml`
    entries for that host (it keeps `directories` and `expanded`). It
    **leaves them in the files, frozen**, so a desktop still on an older
@@ -347,7 +351,11 @@ Each phase ships on its own and leaves the app working.
    rather than in the picker, and the sheet can also delete.*
 4. **Project definitions on the host.** The project ops, the facade over the
    ~45 call sites, membership reconciliation, migration of `projects.toml`
-   entries.
+   entries. *Built 2026-12-20: the facade is `SavedProjects` itself,
+   routing by key, so no call site changed. A host already imported for
+   tasks gets the definitions through `Op::ImportProjects`, which only adds
+   what the host lacks (see Migration). A definition another client changes
+   reaches a loaded project at its next load.*
 5. **Retire the frozen copies** a couple of releases after 4.
 
 ### Later, each only when wanted

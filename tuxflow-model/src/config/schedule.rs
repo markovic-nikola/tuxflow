@@ -34,7 +34,7 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
 use crate::config::persist::{Baseline, config_file, read_toml, save_merged};
-use crate::host::{HostState, Op};
+use crate::host::{HostState, Mirror, Op};
 use crate::util::due::{self, DATE_FORMAT, TIME_FORMAT};
 
 /// How long a finished task stays in the file. It is only SHOWN on the day
@@ -145,29 +145,19 @@ pub struct Schedule {
     hosts: BTreeMap<String, HostTasks>,
 }
 
-/// One host's tasks as this desktop sees them: what the host last
-/// confirmed, with this desktop's changes not yet confirmed replayed on top
-/// by the same [`HostState::apply`] the host runs — so the screen shows a
-/// change at once and the host's answer can only agree with it.
+/// One host's tasks as this desktop sees them ([`Mirror`]).
 #[derive(Debug, Clone, Default)]
 struct HostTasks {
-    confirmed: HostState,
-    /// `(sequence number, op)`, oldest first, until the host confirms them.
-    pending: Vec<(u64, Op)>,
-    next_seq: u64,
-    /// The last sequence number handed to the worker.
-    sent: u64,
-    /// `confirmed` + `pending`, filed under `ssh://host/dir` keys.
+    mirror: Mirror,
+    /// The mirror's view, filed under `ssh://host/dir` keys.
     view: BTreeMap<String, Task>,
 }
 
 impl HostTasks {
     fn rebuild(&mut self, host: &str, today: NaiveDate) {
-        let mut state = self.confirmed.clone();
-        for (_, op) in &self.pending {
-            state.apply(op);
-        }
-        self.view = state
+        self.view = self
+            .mirror
+            .view()
             .tasks
             .into_iter()
             .filter(|(_, task)| task.valid() && !task.expired(today))
@@ -187,7 +177,7 @@ pub fn split_remote_key(key: &str) -> Option<(&str, &str)> {
     Some((&rest[..slash], &rest[slash..]))
 }
 
-fn remote_key(host: &str, dir: &str) -> String {
+pub(crate) fn remote_key(host: &str, dir: &str) -> String {
     format!("ssh://{host}{dir}")
 }
 
@@ -310,8 +300,7 @@ impl Schedule {
         let Some(tasks) = self.hosts.get_mut(host) else {
             return;
         };
-        tasks.next_seq += 1;
-        tasks.pending.push((tasks.next_seq, op));
+        tasks.mirror.queue(op);
         tasks.rebuild(host, today);
     }
 
@@ -490,7 +479,7 @@ impl Schedule {
     pub fn adopt_host(&mut self, host: &str, state: HostState) {
         let today = self.today;
         let tasks = self.hosts.entry(host.to_string()).or_default();
-        tasks.confirmed = state;
+        tasks.mirror.adopt(state);
         tasks.rebuild(host, today);
         self.prune_host(host);
     }
@@ -502,12 +491,7 @@ impl Schedule {
         let Some(tasks) = self.hosts.get_mut(host) else {
             return;
         };
-        if state.generation >= tasks.confirmed.generation {
-            tasks.confirmed = state;
-        }
-        if let Some(acked) = acked {
-            tasks.pending.retain(|(seq, _)| *seq > acked);
-        }
+        tasks.mirror.answered(state, acked);
         tasks.rebuild(host, today);
         self.prune_host(host);
     }
@@ -520,27 +504,15 @@ impl Schedule {
         let Some(tasks) = self.hosts.get_mut(host) else {
             return 0;
         };
-        let before = tasks.pending.len();
-        tasks.pending.retain(|(seq, _)| *seq > through);
+        let lost = tasks.mirror.refused(through);
         tasks.rebuild(host, today);
-        before - tasks.pending.len()
+        lost
     }
 
     /// The changes for `host` not yet handed to the worker, marked handed:
     /// `(last sequence number, ops)` — the number goes back with the answer.
     pub fn take_host_ops(&mut self, host: &str) -> Option<(u64, Vec<Op>)> {
-        let tasks = self.hosts.get_mut(host)?;
-        let ops: Vec<Op> = tasks
-            .pending
-            .iter()
-            .filter(|(seq, _)| *seq > tasks.sent)
-            .map(|(_, op)| op.clone())
-            .collect();
-        if ops.is_empty() {
-            return None;
-        }
-        tasks.sent = tasks.next_seq;
-        Some((tasks.next_seq, ops))
+        self.hosts.get_mut(host)?.mirror.take()
     }
 
     /// Whether `host` keeps its own tasks.
@@ -581,7 +553,7 @@ impl Schedule {
     pub fn has_host_ops(&self, host: &str) -> bool {
         self.hosts
             .get(host)
-            .is_some_and(|tasks| tasks.next_seq > tasks.sent)
+            .is_some_and(|tasks| tasks.mirror.has_unsent())
     }
 
     /// Hosts that keep their own tasks.
@@ -591,7 +563,7 @@ impl Schedule {
 
     /// What `host` last confirmed (for the offline copy).
     pub fn host_confirmed(&self, host: &str) -> Option<&HostState> {
-        self.hosts.get(host).map(|tasks| &tasks.confirmed)
+        self.hosts.get(host).map(|tasks| tasks.mirror.confirmed())
     }
 
     /// This file's tasks for `host`, as the host's file keeps them — what a
@@ -627,10 +599,10 @@ impl Schedule {
             return;
         };
         let asked = tasks
-            .pending
-            .iter()
-            .any(|(_, op)| matches!(op, Op::Prune { .. }));
-        if !asked && tasks.confirmed.needs_prune(today) {
+            .mirror
+            .pending()
+            .any(|op| matches!(op, Op::Prune { .. }));
+        if !asked && tasks.mirror.confirmed().needs_prune(today) {
             self.queue(
                 host,
                 Op::Prune {

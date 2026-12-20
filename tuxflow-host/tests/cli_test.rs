@@ -33,7 +33,7 @@ fn version_names_the_package_and_the_format() {
     assert!(out.status.success());
     let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(v["format"], 1);
+    assert_eq!(v["format"], tuxflow_model::host::FORMAT);
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn import_then_apply_then_get_since() {
     let out = run(dir.path(), &["get"], "");
     assert_eq!(
         stdout(&out),
-        r#"{"exists":false,"state":{"format":0,"generation":0,"tasks":{}}}"#
+        r#"{"exists":false,"state":{"format":0,"generation":0,"tasks":{},"projects":{}}}"#
     );
 
     let refused = run(

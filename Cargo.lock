@@ -5115,6 +5115,7 @@ version = "0.2.61"
 dependencies = [
  "png 0.18.1",
  "serde_json",
+ "tuxflow-model",
  "x11rb",
 ]
 

@@ -33,10 +33,16 @@ pub struct RemoteProbe {
     /// tmux sessions of this TuxFlow's naming scheme still running on the
     /// host — processes to reattach instead of showing "stopped".
     pub live_sessions: Vec<String>,
+    /// The host's own file (`host.toml`), when it has one: so a project
+    /// loads with the definitions the host holds NOW, at no extra round
+    /// trip.
+    pub host_state: Option<crate::host::HostState>,
 }
 
 /// The name the probe's session listing travels under in its snapshot.
 const SESSIONS: &str = "sessions";
+/// … and the host's own file.
+const HOST_STATE: &str = "host_state";
 
 /// Most projects one round trip carries: bounds the answer (every marker
 /// file of every project in it) and the command line.
@@ -154,7 +160,10 @@ fn probe_batch(host: &str, batch: &[Request]) -> Vec<ProbeResult> {
         &roots,
         &reads,
         &manifest.exists,
-        &[(SESSIONS, &crate::remote::live_sessions_command())],
+        &[
+            (SESSIONS, &crate::remote::live_sessions_command()),
+            (HOST_STATE, crate::host::READ_COMMAND),
+        ],
     ) {
         Ok(snapshot) => snapshot,
         Err(msg) => {
@@ -169,11 +178,26 @@ fn probe_batch(host: &str, batch: &[Request]) -> Vec<ProbeResult> {
         .get(SESSIONS)
         .map(|out| crate::remote::parse_live_sessions(out))
         .unwrap_or_default();
+    let host_state = snapshot
+        .extra
+        .get(HOST_STATE)
+        .map(|out| String::from_utf8_lossy(out).into_owned())
+        .filter(|text| !text.trim().is_empty())
+        .and_then(|text| {
+            crate::host::parse(&text)
+                .map_err(|e| log::warn!("host.toml on {host}: {e}"))
+                .ok()
+        });
     batch
         .iter()
         .zip(snapshot.roots)
         .map(|(request, fs)| match fs {
-            Some(fs) => probe_one(host, &fs, request.conservative, live_sessions.clone()),
+            Some(fs) => probe_one(host, &fs, request.conservative, live_sessions.clone()).map(
+                |mut probe| {
+                    probe.host_state.clone_from(&host_state);
+                    probe
+                },
+            ),
             None => Err(ProbeError::Invalid(format!(
                 "No such directory on {host}: {}",
                 request.dir
@@ -194,6 +218,7 @@ fn probe_one(
                 config: Some(config),
                 stacks: Vec::new(),
                 live_sessions,
+                host_state: None,
             }),
             Err(e) => Err(ProbeError::Invalid(format!(
                 "Failed to parse tuxflow.toml on {host}: {e}"
@@ -209,5 +234,6 @@ fn probe_one(
         config: None,
         stacks,
         live_sessions,
+        host_state: None,
     })
 }

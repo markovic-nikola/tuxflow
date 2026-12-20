@@ -342,7 +342,9 @@ Each phase ships on its own and leaves the app working.
    This proves the shipping pipeline on the smallest surface. *Built
    2026-12-20 on branch `host-state`.*
 3. **Phone tasks.** The picker's `--state`/`--apply`, and the agenda, due
-   lines, task sheet and hand-to-agent in the app.
+   lines, task sheet and hand-to-agent in the app. *Built 2026-12-20: the
+   whitelist lives in `tuxflow-host apply --tasks-only` (`Op::for_phone`)
+   rather than in the picker, and the sheet can also delete.*
 4. **Project definitions on the host.** The project ops, the facade over the
    ~45 call sites, membership reconciliation, migration of `projects.toml`
    entries.

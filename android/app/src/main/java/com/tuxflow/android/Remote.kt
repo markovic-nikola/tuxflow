@@ -160,6 +160,19 @@ class Remote(@Volatile var server: Server, private val keepAliveSecs: Int = 15) 
     suspend fun upload(sessionId: String, image: PreparedImage): String =
         run("$PICKER --upload '$sessionId' '${image.ext}'", image.bytes, UPLOAD_WITHIN_MS).trim()
 
+    /**
+     * `--state`: the host's own tasks, or null when they have not moved
+     * past [since] (the generation the phone already has).
+     */
+    suspend fun tasks(since: Long?): HostSnapshot? {
+        val out = run(if (since == null) "$PICKER --state" else "$PICKER --state '$since'", null).trim()
+        return if (out.isEmpty()) null else HostSnapshot.parse(out)
+    }
+
+    /** `--apply`: task changes, all of them or none; the host's tasks after them. */
+    suspend fun apply(ops: List<TaskOp>): HostSnapshot =
+        HostSnapshot.parse(run("$PICKER --apply", TaskOp.request(ops).toByteArray()).trim())
+
     /** `--icon`: the project's icon.png, as the desktop rendered its avatar. */
     suspend fun icon(project: Project): ByteArray = bytes("$PICKER --icon '${project.launchDir}'", null)
 

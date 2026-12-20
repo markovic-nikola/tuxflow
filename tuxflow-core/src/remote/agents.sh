@@ -521,6 +521,17 @@ pick_project() {
 #                                  each agent's "icon" (its hash). <project>
 #                                  is the directory --json's "file" starts
 #                                  with
+#   --state [generation]           the host's own TuxFlow data (tasks), as
+#                                  `tuxflow-host get --prompts` prints it:
+#                                  nothing when it has not moved past
+#                                  <generation>. Listed in "can" as "tasks"
+#                                  only where the desktop installed
+#                                  tuxflow-host
+#   --apply                        task changes, {"ops":[…]} on stdin (at
+#                                  most APPLY_MAX bytes), handed to
+#                                  `tuxflow-host apply --tasks-only`: all of
+#                                  them or none, and only changes to tasks.
+#                                  Prints the new state
 #   --serve                        for a key's forced command: the modes
 #                                  above as $SSH_ORIGINAL_COMMAND, the
 #                                  interactive picker when there is none, and
@@ -540,6 +551,10 @@ WATCH_BEAT=60
 PEEK_MAX=60
 SEND_MAX=4096
 UPLOAD_MAX=$((20 * 1024 * 1024))
+APPLY_MAX=$((256 * 1024))
+# The host's own data, kept by the binary the desktop installs beside us
+# (core remote/host_store.rs). Absent on hosts it cannot run on.
+HOST_BIN=${TUXFLOW_HOST_BIN:-$HOME/.local/bin/tuxflow-host}
 SEND_KEYS='^([0-9]|Escape|Enter|Up|Down|Left|Right|Tab|BTab|Space|y|n)$'
 
 # $1 as a JSON string, into REPLY: no subshell, since --json quotes some
@@ -589,6 +604,7 @@ emit_json() {
         ssum[$name]=$summary
     done < <(tmux -L "$SOCK" list-sessions -F "$FMT" 2>/dev/null)
     printf -v can '"%s",' "${APP_CAN[@]}"
+    [[ -x $HOST_BIN ]] && can+='"tasks",'
     printf '{"protocol":%d,"can":[%s],"now":%d,"agents":[' "$APP_PROTOCOL" "${can%,}" "$now"
     while IFS='|' read -r f session title; do
         d=${f%/*}
@@ -708,6 +724,28 @@ app_upload() {
     exit 0
 }
 
+app_state() {
+    local since=${1:-}
+    [[ -x $HOST_BIN ]] || app_fail "this server keeps no tasks: open its projects in TuxFlow on a desktop first" 3
+    if [[ -n $since ]]; then
+        [[ $since =~ ^[0-9]+$ ]] || app_fail "not a generation: $since"
+        exec "$HOST_BIN" get --prompts --since "$since"
+    fi
+    exec "$HOST_BIN" get --prompts
+}
+
+app_apply() {
+    # Bytes, not characters, for the length check.
+    local ops LC_ALL=C
+    [[ -x $HOST_BIN ]] || app_fail "this server keeps no tasks: open its projects in TuxFlow on a desktop first" 3
+    ops=$(head -c $((APPLY_MAX + 1)))
+    ((${#ops} <= APPLY_MAX)) || app_fail "at most $((APPLY_MAX / 1024)) KB of changes"
+    # What may change is the binary's rule (Op::for_phone), not a second
+    # copy of it in shell.
+    printf '%s' "$ops" | "$HOST_BIN" apply --tasks-only
+    exit
+}
+
 app_icon() {
     local dir=$1
     # A name --json handed out (launch.rs project_dir_name), never a path.
@@ -800,8 +838,11 @@ app_serve() {
         --send\|3) app_send "${argv[1]}" "${argv[2]}" ;;
         --upload\|3) app_upload "${argv[1]}" "${argv[2]}" ;;
         --icon\|2) app_icon "${argv[1]}" ;;
+        --state\|1) app_state ;;
+        --state\|2) app_state "${argv[1]}" ;;
+        --apply\|1) app_apply ;;
     esac
-    app_fail "this key may only run tuxflow-agents --json, --attach, --start, --watch, --peek, --send, --upload or --icon" 126
+    app_fail "this key may only run tuxflow-agents --json, --attach, --start, --watch, --peek, --send, --upload, --icon, --state or --apply" 126
 }
 
 case ${1:-} in
@@ -813,6 +854,8 @@ case ${1:-} in
     --send) app_send "${2:?session id}" "${3:?keys or text}" ;;
     --upload) app_upload "${2:?session id}" "${3:?png or jpg}" ;;
     --icon) app_icon "${2:?project}" ;;
+    --state) app_state "${2:-}" ;;
+    --apply) app_apply ;;
     --serve) app_serve ;;
 esac
 

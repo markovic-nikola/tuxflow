@@ -710,6 +710,29 @@ impl Schedule {
     }
 }
 
+/// What an agent is handed when the user sends it a task from the
+/// schedule: the title, the notes, and the id with the way to tick it off,
+/// so the agenda clears itself when the work is done. The tool is named
+/// conditionally — an agent without TuxFlow's MCP server still gets a
+/// task it can do, and a sentence it can ignore.
+pub fn agent_prompt(id: &str, task: &Task) -> String {
+    let mut prompt = task.title.trim().to_string();
+    if let Some(notes) = task
+        .notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        prompt.push_str("\n\n");
+        prompt.push_str(notes);
+    }
+    prompt.push_str(&format!(
+        "\n\n(This is task {id} from the user's TuxFlow schedule. When it is done, \
+         tick it off with the complete_task tool and that id, if you have it.)"
+    ));
+    prompt
+}
+
 /// Notes as the file holds them: trimmed, and absent rather than empty.
 fn stored_notes(notes: &str) -> Option<String> {
     let notes = notes.trim();

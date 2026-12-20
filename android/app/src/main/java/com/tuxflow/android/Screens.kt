@@ -122,6 +122,9 @@ fun TuxFlowApp(model: AppModel) {
         }
         model.hostKey?.let { HostKeyDialog(model, it) }
         model.starting?.let { StartSheet(model, it) }
+        if (model.agendaOpen && model.screen == Screen.Agents) AgendaScreen(model)
+        model.taskOpen?.let { TaskSheet(model, it) }
+        model.adding?.let { AddTaskSheet(model, it) }
         if (model.settingsOpen) SettingsScreen(model)
     }
 }
@@ -301,6 +304,10 @@ private fun AgentsScreen(model: AppModel) {
                 SearchButton { searching = true }
                 Spacer(Modifier.width(8.dp))
             }
+            if (model.hasTasks) {
+                TasksButton(model.agenda) { model.openAgenda() }
+                Spacer(Modifier.width(8.dp))
+            }
             Pill("Settings") { model.openSettings() }
         }
         // Under the title and the button alike: beside the button an IP
@@ -432,6 +439,9 @@ private fun AgentList(model: AppModel, list: AgentList, query: String) {
                         modifier = Modifier.weight(1f),
                     )
                     Text("${p.running}/${p.agents.size}", color = Tf.Dim, fontSize = 12.sp)
+                }
+                model.agenda?.let { agenda ->
+                    agenda.hintFor(p.dir)?.let { next -> DueLine(next, agenda) { model.openTask(next.id) } }
                 }
                 for (a in p.agents) {
                     AgentRow(a, list.now, choosing = model.sharing != null) {

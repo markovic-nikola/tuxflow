@@ -614,8 +614,9 @@ fn the_mic_bridge_streams_this_machines_recorder_to_the_host_while_the_app_runs(
 /// A remote project's tasks live on its host (design/host-owned-state.md):
 /// the app installs `tuxflow-host` there and starts the host's file from
 /// the tasks this desktop had, sends its own changes there instead of to
-/// `schedule.toml`, picks up a change another client (the phone) made on
-/// the host, and after a relaunch reads the host, not its own old copy.
+/// `schedule.toml`, shows them to the phone's restricted key, picks up the
+/// phone's change, and after a relaunch reads the host, not its own old
+/// copy.
 #[test]
 #[ignore = "e2e: run scripts/e2e.sh"]
 fn a_remote_projects_tasks_live_on_its_host() {
@@ -674,12 +675,39 @@ fn a_remote_projects_tasks_live_on_its_host() {
             .contains("Rotate the keys")
     );
 
-    // Another client ticks the seeded task off on the host; the app sees it
-    // at its next look (the schedule tick, 30 s).
+    // The phone, through its restricted key: the picker offers tasks and
+    // reads them with the prompt handing one to an agent would type…
+    wait_until("the picker on the host", T, || {
+        host.ssh(
+            &e,
+            "test -x \"$HOME/.local/bin/tuxflow-agents\" && echo yes",
+        ) == "yes"
+    });
+    let list: serde_json::Value = serde_json::from_str(&phone(&host, &e, &["--json"])).unwrap();
+    assert!(
+        list["can"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("tasks")),
+        "{list}"
+    );
+    let state: serde_json::Value = serde_json::from_str(&phone(&host, &e, &["--state"])).unwrap();
+    assert_eq!(state["state"]["tasks"]["seeded"]["title"], "Renew the cert");
+    assert!(
+        state["prompts"]["seeded"]
+            .as_str()
+            .is_some_and(|p| p.contains("complete_task")),
+        "{state}"
+    );
+    // …and ticks the seeded task off; the app sees it at its next look
+    // (the schedule tick, 30 s).
     host.ssh(
         &e,
-        "printf '{\"ops\":[{\"op\":\"set_done\",\"id\":\"seeded\",\"done\":\"%s\"}]}' \
-         \"$(date +%F)\" | \"$HOME/.local/bin/tuxflow-host\" apply",
+        &format!(
+            "printf '{{\"ops\":[{{\"op\":\"set_done\",\"id\":\"seeded\",\"done\":\"%s\"}}]}}' \
+             \"$(date +%F)\" | {}",
+            phone_command(&["--apply"])
+        ),
     );
     let done = |mcp: &mut Mcp| {
         let list = mcp

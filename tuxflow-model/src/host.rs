@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::persist::try_write_toml;
-use crate::config::schedule::Task;
+use crate::config::schedule::{Task, agent_prompt};
 use crate::util::due;
 
 /// The file's shape. A binary refuses to WRITE a file of a newer format
@@ -82,6 +82,23 @@ pub enum Op {
     Prune {
         today: String,
     },
+}
+
+impl Op {
+    /// Whether a phone may send it (`apply --tasks-only`, the picker's
+    /// `--apply`): a change to one task, whole enough to show. Nothing that
+    /// drops a project's tasks or prunes — those follow the desktop's
+    /// project list and its clock.
+    pub fn for_phone(&self) -> bool {
+        match self {
+            Op::AddTask { task, .. } | Op::SetTask { task, .. } => task.valid(),
+            Op::SetDone { done, .. } => done
+                .as_deref()
+                .is_none_or(|d| due::stored_date(d).is_some()),
+            Op::RemoveTask { .. } => true,
+            Op::ForgetProject { .. } | Op::Prune { .. } => false,
+        }
+    }
 }
 
 impl HostState {
@@ -152,6 +169,24 @@ pub struct Snapshot {
     pub exists: bool,
     #[serde(default)]
     pub state: HostState,
+    /// What handing each task to an agent types (`agent_prompt`), by id:
+    /// only when asked for (`get --prompts`, the phone's), so the text is
+    /// built in one place for every client.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prompts: BTreeMap<String, String>,
+}
+
+impl Snapshot {
+    /// [`Self::prompts`] filled in for every task.
+    pub fn with_prompts(mut self) -> Self {
+        self.prompts = self
+            .state
+            .tasks
+            .iter()
+            .map(|(id, task)| (id.clone(), agent_prompt(id, task)))
+            .collect();
+        self
+    }
 }
 
 /// `tuxflow-host apply`'s input.
@@ -193,6 +228,7 @@ pub fn read(dir: &Path) -> Result<Snapshot, String> {
     Ok(Snapshot {
         exists: true,
         state,
+        prompts: BTreeMap::new(),
     })
 }
 
@@ -238,6 +274,7 @@ pub fn import(dir: &Path, first: &HostState) -> Result<Snapshot, String> {
     Ok(Snapshot {
         exists: true,
         state,
+        prompts: BTreeMap::new(),
     })
 }
 
@@ -432,5 +469,98 @@ mod tests {
         let json = serde_json::to_string(&op).unwrap();
         assert_eq!(json, r#"{"op":"set_done","id":"1","done":null}"#);
         assert_eq!(serde_json::from_str::<Op>(&json).unwrap(), op);
+    }
+
+    #[test]
+    fn a_phone_may_change_tasks_and_nothing_else() {
+        let task = Task {
+            project: "/srv/app".into(),
+            title: "Renew".into(),
+            date: "2026-12-22".into(),
+            ..Task::default()
+        };
+        let id = || "1".to_string();
+        assert!(
+            Op::AddTask {
+                id: id(),
+                task: task.clone()
+            }
+            .for_phone()
+        );
+        assert!(
+            Op::SetTask {
+                id: id(),
+                task: task.clone()
+            }
+            .for_phone()
+        );
+        assert!(
+            Op::SetDone {
+                id: id(),
+                done: Some("2026-12-20".into())
+            }
+            .for_phone()
+        );
+        assert!(
+            Op::SetDone {
+                id: id(),
+                done: None
+            }
+            .for_phone()
+        );
+        assert!(Op::RemoveTask { id: id() }.for_phone());
+        assert!(
+            !Op::ForgetProject {
+                dir: "/srv/app".into()
+            }
+            .for_phone()
+        );
+        assert!(
+            !Op::Prune {
+                today: "2026-12-20".into()
+            }
+            .for_phone()
+        );
+        // Half a task, or a day that is not one, is refused.
+        let titleless = Task {
+            title: " ".into(),
+            ..task.clone()
+        };
+        assert!(
+            !Op::AddTask {
+                id: id(),
+                task: titleless
+            }
+            .for_phone()
+        );
+        assert!(
+            !Op::SetDone {
+                id: id(),
+                done: Some("today".into())
+            }
+            .for_phone()
+        );
+    }
+
+    #[test]
+    fn prompts_come_only_when_asked_for() {
+        let mut state = HostState::default();
+        state.tasks.insert(
+            "7".into(),
+            Task {
+                project: "/srv/app".into(),
+                title: "Renew".into(),
+                date: "2026-12-22".into(),
+                ..Task::default()
+            },
+        );
+        let plain = Snapshot {
+            exists: true,
+            state,
+            prompts: BTreeMap::new(),
+        };
+        assert!(!serde_json::to_string(&plain).unwrap().contains("prompts"));
+        let asked = plain.with_prompts();
+        assert!(asked.prompts["7"].starts_with("Renew\n\n(This is task 7"));
     }
 }

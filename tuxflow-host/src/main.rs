@@ -6,7 +6,10 @@
 //! ```text
 //! tuxflow-host version               {"version":…,"format":…}
 //! tuxflow-host get [--since <gen>]   the state; nothing if not newer than <gen>
-//! tuxflow-host apply                 {"ops":[…]} on stdin; prints the state
+//!                   [--prompts]      … with what handing each task to an agent types
+//! tuxflow-host apply [--tasks-only]  {"ops":[…]} on stdin; prints the state.
+//!                                    --tasks-only: refused unless every op is
+//!                                    one a phone may send (`Op::for_phone`)
 //! tuxflow-host import                the first state on stdin; prints it
 //! ```
 //!
@@ -39,33 +42,64 @@ fn main() -> ExitCode {
 fn run(args: &[String]) -> Result<Option<String>, String> {
     let dir = host::data_dir();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
-        ["version"] => json(&Version {
+    let Some((command, flags)) = args.split_first() else {
+        return Err(USAGE.into());
+    };
+    match *command {
+        "version" if flags.is_empty() => json(&Version {
             version: env!("CARGO_PKG_VERSION").to_string(),
             format: host::FORMAT,
         }),
-        ["get"] => json(&host::read(&dir)?),
-        ["get", "--since", generation] => {
-            let since: u64 = generation
-                .parse()
-                .map_err(|_| format!("not a generation: {generation}"))?;
+        "get" => {
+            let mut since = None;
+            let mut prompts = false;
+            let mut rest = flags.iter();
+            while let Some(flag) = rest.next() {
+                match *flag {
+                    "--since" => {
+                        let generation = rest.next().ok_or(USAGE)?;
+                        since = Some(
+                            generation
+                                .parse::<u64>()
+                                .map_err(|_| format!("not a generation: {generation}"))?,
+                        );
+                    }
+                    "--prompts" => prompts = true,
+                    _ => return Err(USAGE.into()),
+                }
+            }
             let snapshot = host::read(&dir)?;
-            if snapshot.exists && snapshot.state.generation <= since {
+            if since.is_some_and(|since| snapshot.exists && snapshot.state.generation <= since) {
                 return Ok(None);
             }
-            json(&snapshot)
+            json(&if prompts {
+                snapshot.with_prompts()
+            } else {
+                snapshot
+            })
         }
-        ["apply"] => {
+        "apply" => {
+            let tasks_only = match flags {
+                [] => false,
+                ["--tasks-only"] => true,
+                _ => return Err(USAGE.into()),
+            };
             let request: ApplyRequest = stdin_json()?;
+            if tasks_only && let Some(op) = request.ops.iter().find(|op| !op.for_phone()) {
+                return Err(format!("not a change this client may make: {op:?}"));
+            }
             json(&host::apply(&dir, &request.ops)?)
         }
-        ["import"] => {
+        "import" if flags.is_empty() => {
             let first: HostState = stdin_json()?;
             json(&host::import(&dir, &first)?)
         }
-        _ => Err("usage: tuxflow-host version | get [--since <gen>] | apply | import".into()),
+        _ => Err(USAGE.into()),
     }
 }
+
+const USAGE: &str = "usage: tuxflow-host version | get [--since <gen>] [--prompts] \
+                     | apply [--tasks-only] | import";
 
 fn stdin_json<T: serde::de::DeserializeOwned>() -> Result<T, String> {
     let mut text = String::new();

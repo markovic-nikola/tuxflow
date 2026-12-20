@@ -113,3 +113,46 @@ fn an_unknown_command_is_refused_with_the_usage() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("usage"));
 }
+
+#[test]
+fn a_phone_reads_prompts_and_changes_tasks_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let first =
+        r#"{"tasks":{"1":{"project":"/srv/app","title":"Renew cert","date":"2026-12-22"}}}"#;
+    assert!(run(dir.path(), &["import"], first).status.success());
+
+    let out = run(dir.path(), &["get", "--prompts"], "");
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert!(
+        v["prompts"]["1"]
+            .as_str()
+            .unwrap()
+            .starts_with("Renew cert\n\n(This is task 1")
+    );
+    // --since and --prompts together, either order.
+    assert_eq!(
+        stdout(&run(dir.path(), &["get", "--prompts", "--since", "1"], "")),
+        ""
+    );
+
+    let refused = run(
+        dir.path(),
+        &["apply", "--tasks-only"],
+        r#"{"ops":[{"op":"set_done","id":"1","done":"2026-12-20"},{"op":"forget_project","dir":"/srv/app"}]}"#,
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not a change this client may make"));
+    // All or nothing: the tick before it did not land either.
+    let v: serde_json::Value =
+        serde_json::from_str(&stdout(&run(dir.path(), &["get"], ""))).unwrap();
+    assert_eq!(v["state"]["generation"], 1);
+
+    let out = run(
+        dir.path(),
+        &["apply", "--tasks-only"],
+        r#"{"ops":[{"op":"set_done","id":"1","done":"2026-12-20"}]}"#,
+    );
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["state"]["tasks"]["1"]["done"], "2026-12-20");
+}

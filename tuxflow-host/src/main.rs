@@ -11,6 +11,8 @@
 //!                                    --tasks-only: refused unless every op is
 //!                                    one a phone may send (`Op::for_phone`)
 //! tuxflow-host import                the first state on stdin; prints it
+//! tuxflow-host restore <file>        put a copy back (by hand: a backup from
+//!                                    backups/ beside the file); prints it
 //! ```
 //!
 //! Every answer is one line of JSON on stdout; a refusal is a message on
@@ -94,12 +96,16 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
             let first: HostState = stdin_json()?;
             json(&host::import(&dir, &first)?)
         }
+        "restore" => match flags {
+            [from] => json(&host::restore(&dir, std::path::Path::new(from))?),
+            _ => Err(USAGE.into()),
+        },
         _ => Err(USAGE.into()),
     }
 }
 
 const USAGE: &str = "usage: tuxflow-host version | get [--since <gen>] [--prompts] \
-                     | apply [--tasks-only] | import";
+                     | apply [--tasks-only] | import | restore <file>";
 
 fn stdin_json<T: serde::de::DeserializeOwned>() -> Result<T, String> {
     let mut text = String::new();

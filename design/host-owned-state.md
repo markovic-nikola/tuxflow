@@ -407,4 +407,7 @@ binary keep the desktop-owned fallback.
 1. **Frozen copies:** how many releases before phase 5 deletes them?
 2. **Backups:** the host file becomes the source of truth, and each
    desktop's cache is the only other copy. Enough, or should
-   `tuxflow-host` keep a few rotated backups beside the file?
+   `tuxflow-host` keep a few rotated backups beside the file? *Decided
+   2026-12-20: it keeps them — a copy in `backups/` before a change at
+   most every 20 h, the newest 7, and `tuxflow-host restore <file>` puts
+   one back under a newer generation.*

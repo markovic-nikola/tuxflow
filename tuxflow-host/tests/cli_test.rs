@@ -156,3 +156,30 @@ fn a_phone_reads_prompts_and_changes_tasks_only() {
     let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(v["state"]["tasks"]["1"]["done"], "2026-12-20");
 }
+
+#[test]
+fn a_backup_is_put_back_by_restore_under_a_newer_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = r#"{"tasks":{"1":{"project":"/srv/app","title":"Keep me","date":"2026-12-22"}}}"#;
+    assert!(run(dir.path(), &["import"], first).status.success());
+    let removed = run(
+        dir.path(),
+        &["apply"],
+        r#"{"ops":[{"op":"remove_task","id":"1"}]}"#,
+    );
+    assert!(removed.status.success());
+    // The change kept the file as it was before it.
+    let backup = dir.path().join("backups/host.1.toml");
+    assert!(backup.is_file());
+
+    let out = run(dir.path(), &["restore", backup.to_str().unwrap()], "");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(state["state"]["tasks"]["1"]["title"], "Keep me");
+    assert_eq!(state["state"]["generation"], 3);
+    assert_eq!(run(dir.path(), &["restore"], "").status.code(), Some(1));
+}

@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +43,18 @@ pub const DIR_ENV: &str = "TUXFLOW_HOST_DIR";
 
 const STATE_FILE: &str = "host.toml";
 const LOCK_FILE: &str = "host.lock";
+
+/// Copies of the file kept beside it, in `backups/`: the host's file is the
+/// one real copy of its projects and tasks (each desktop's offline cache is
+/// the only other), so a bad batch — every project removed by a confused
+/// client — must be recoverable by hand ([`restore`]). One copy per
+/// [`BACKUP_EVERY`] of changes, the newest [`BACKUPS_KEPT`] kept.
+pub const BACKUP_DIR: &str = "backups";
+pub const BACKUPS_KEPT: usize = 7;
+/// Under a day, so a desk used at about the same hour each day gets one
+/// copy a day. Elapsed time only: no date is read or named, so the rule
+/// that the host never judges by its own calendar stands.
+pub const BACKUP_EVERY: Duration = Duration::from_secs(20 * 3600);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostState {
@@ -533,11 +546,94 @@ pub fn apply(dir: &Path, ops: &[Op]) -> Result<Snapshot, String> {
         return Err("no host state yet: open this host's projects in TuxFlow on a desktop".into());
     }
     writable(&snapshot.state)?;
+    let before = snapshot.state.generation;
     if snapshot.state.apply_all(ops) {
         snapshot.state.format = FORMAT;
+        back_up(dir, before, SystemTime::now(), false);
         try_write_toml(&snapshot.state, &dir.join(STATE_FILE))?;
     }
     Ok(snapshot)
+}
+
+/// Put a backup (or any copy of the file) back, by hand: `tuxflow-host
+/// restore <file>`. Its generation is lifted past the current file's, or
+/// every client — which ignores an answer older than what it holds — would
+/// go on showing the state being replaced. The current file is backed up
+/// first, whatever the last backup's age, so a restore can be undone.
+pub fn restore(dir: &Path, from: &Path) -> Result<Snapshot, String> {
+    let _lock = lock(dir)?;
+    let text =
+        std::fs::read_to_string(from).map_err(|e| format!("reading {}: {e}", from.display()))?;
+    let mut state = parse(&text).map_err(|e| format!("parsing {}: {e}", from.display()))?;
+    writable(&state)?;
+    let current = read(dir)?;
+    if current.exists {
+        back_up(dir, current.state.generation, SystemTime::now(), true);
+    }
+    state.generation = state.generation.max(current.state.generation) + 1;
+    state.format = FORMAT;
+    try_write_toml(&state, &dir.join(STATE_FILE))?;
+    Ok(Snapshot {
+        exists: true,
+        state,
+        prompts: BTreeMap::new(),
+    })
+}
+
+/// Copy the file as it is (at `generation`) into [`BACKUP_DIR`] when the
+/// newest copy there is [`BACKUP_EVERY`] old, or `always`; then drop all
+/// but the newest [`BACKUPS_KEPT`]. Never fails the change it precedes: a
+/// full disk the write itself survives must not refuse a task tick, so a
+/// failure is only said on stderr.
+fn back_up(dir: &Path, generation: u64, now: SystemTime, always: bool) {
+    if let Err(e) = try_back_up(dir, generation, now, always) {
+        eprintln!("tuxflow-host: backup skipped: {e}");
+    }
+}
+
+fn try_back_up(dir: &Path, generation: u64, now: SystemTime, always: bool) -> std::io::Result<()> {
+    let backups = dir.join(BACKUP_DIR);
+    std::fs::create_dir_all(&backups)?;
+    let mut kept = backup_files(&backups)?;
+    let newest = kept
+        .iter()
+        .filter_map(|(_, path)| path.metadata().ok()?.modified().ok())
+        .max();
+    let due = always
+        || newest.is_none_or(|at| now.duration_since(at).is_ok_and(|age| age >= BACKUP_EVERY));
+    if !due {
+        return Ok(());
+    }
+    let copy = backups.join(format!("host.{generation}.toml"));
+    std::fs::copy(dir.join(STATE_FILE), &copy)?;
+    // The copy's age is what the next change measures; `copy` keeps the
+    // source's times on some filesystems, so stamp it.
+    File::options().write(true).open(&copy)?.set_modified(now)?;
+    kept.retain(|(_, path)| *path != copy);
+    kept.push((generation, copy));
+    kept.sort();
+    let surplus = kept.len().saturating_sub(BACKUPS_KEPT);
+    for (_, old) in kept.drain(..surplus) {
+        std::fs::remove_file(old)?;
+    }
+    Ok(())
+}
+
+/// `host.<generation>.toml` in `backups`, by generation.
+fn backup_files(backups: &Path) -> std::io::Result<Vec<(u64, PathBuf)>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(backups)? {
+        let path = entry?.path();
+        let generation = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("host.")?.strip_suffix(".toml")?.parse().ok());
+        if let Some(generation) = generation {
+            found.push((generation, path));
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// Create the file from a client's first state (its tasks for this host).
@@ -776,6 +872,65 @@ mod tests {
         ] {
             assert!(!op.for_phone(), "{op:?}");
         }
+    }
+
+    fn imported(dir: &Path) {
+        import(dir, &HostState::default()).unwrap();
+    }
+
+    fn backups(dir: &Path) -> Vec<u64> {
+        backup_files(&dir.join(BACKUP_DIR))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(generation, _)| generation)
+            .collect()
+    }
+
+    #[test]
+    fn a_change_is_backed_up_about_once_a_day_and_seven_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        imported(dir.path());
+        // The first change copies the file as it was before it.
+        apply(dir.path(), &[add("1", task("/srv/app", "a", "2026-12-21"))]).unwrap();
+        assert_eq!(backups(dir.path()), [1]);
+        // The next ones, moments later, do not.
+        apply(dir.path(), &[add("2", task("/srv/app", "b", "2026-12-21"))]).unwrap();
+        assert_eq!(backups(dir.path()), [1]);
+
+        let mut now = SystemTime::now();
+        for generation in 3..=12 {
+            now += BACKUP_EVERY;
+            back_up(dir.path(), generation, now, false);
+        }
+        assert_eq!(backups(dir.path()), [6, 7, 8, 9, 10, 11, 12]);
+        // Not yet due again.
+        back_up(dir.path(), 13, now + BACKUP_EVERY / 2, false);
+        assert_eq!(backups(dir.path()).len(), BACKUPS_KEPT);
+        assert_eq!(backups(dir.path()).last(), Some(&12));
+    }
+
+    #[test]
+    fn a_restore_lifts_the_generation_and_can_be_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        imported(dir.path());
+        apply(
+            dir.path(),
+            &[add("1", task("/srv/app", "keep", "2026-12-21"))],
+        )
+        .unwrap();
+        let good = dir.path().join("good.toml");
+        std::fs::copy(dir.path().join(STATE_FILE), &good).unwrap();
+        apply(dir.path(), &[Op::RemoveTask { id: "1".into() }]).unwrap();
+        let lost = read(dir.path()).unwrap().state;
+        assert!(lost.tasks.is_empty());
+
+        let back = restore(dir.path(), &good).unwrap();
+        assert!(back.state.tasks.contains_key("1"));
+        // Past what every client holds, or they would ignore it.
+        assert_eq!(back.state.generation, lost.generation + 1);
+        assert_eq!(read(dir.path()).unwrap().state, back.state);
+        // The state it replaced is among the backups.
+        assert!(backups(dir.path()).contains(&lost.generation));
     }
 
     #[test]

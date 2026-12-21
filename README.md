@@ -21,9 +21,9 @@ Built in Rust on [iced](https://iced.rs) with its own terminal widget (an [alacr
 - **Message composer** — Write to an agent in a local box under the terminal (Enter sends, Shift+Enter adds a line) instead of typing into the PTY — no per-keystroke round trip when the agent runs on a remote host. Pasted images attach as chips and are delivered to the agent on send
 - **Voice input for remote agents** — Optional microphone bridge so an agent running on a server records through this machine's mic over the same SSH connection (Settings → Tools → Agents). Off by default: turning it on puts a stand-in `arecord` in the host's `~/.local/bin`, which is what the agent ends up recording from
 - **Multi-project workspace** — Open multiple projects in one window with expandable sidebar sections, optional recently-used-first sorting, and a filter that narrows both projects and processes
-- **Remote projects (SSH)** — Open a project that lives on another machine: processes run on the host inside persistent tmux sessions, so dropped connections and app restarts just detach and reattach — dev servers keep running. Detected ports auto-tunnel to localhost, clipboard and image paste bridge both ways, files dropped on a terminal or pasted from a file manager upload to the host, and git, stack detection, and project icons all work over the same shared connection
-- **Agents on your phone** — Remote projects get a small terminal picker on the host, `tuxflow-agents`: ssh in from any phone client to see your agents, attach with one keypress, start or resume a stopped one, and hear any agent's bell. The desktop picks up what you started there. An Android app, attached to every release, speaks to the same picker and adds alerts, quick replies and image upload
-- **Schedule** — Keep dated tasks per project (a release on Monday, a certificate to renew next week) and see every project's on one agenda, grouped by day. A task can carry a few lines of notes. Each sidebar card shows its project's next due task, a task with a time raises a desktop reminder, and the file syncs between machines like the rest of the config. Agents can read and add their project's tasks over MCP
+- **Remote projects (SSH)** — Open a project that lives on another machine: processes run on the host inside persistent tmux sessions, so dropped connections and app restarts just detach and reattach — dev servers keep running. Detected ports auto-tunnel to localhost, clipboard and image paste bridge both ways, files dropped on a terminal or pasted from a file manager upload to the host, and git, stack detection, and project icons all work over the same shared connection. On an x86_64 host the project's own settings (name, icon, commands, process order) and its tasks are kept on the host itself, so the desktop and the phone always see the same project
+- **Agents on your phone** — Remote projects get a small terminal picker on the host, `tuxflow-agents`: ssh in from any phone client to see your agents, attach with one keypress, start or resume a stopped one, and hear any agent's bell. The desktop picks up what you started there. An Android app, attached to every release, speaks to the same picker and adds alerts, quick replies, image upload and the project's tasks
+- **Schedule** — Keep dated tasks per project (a release on Monday, a certificate to renew next week) and see every project's on one agenda, grouped by day. A task can carry a few lines of notes. Each sidebar card shows its project's next due task, and a task with a time raises a desktop reminder. Hand a task to one of the project's agents from its card and the agent gets it as a prompt, ready to tick it off when done. Agents can also read and add their project's tasks over MCP. A local project's tasks sync between machines with the rest of the config; a remote project's are kept on its host, where the Android app reads and changes them too
 - **SSH connections** — Connect to remote hosts from `~/.ssh/config`, managed like any other process
 - **Embedded terminals** — Alacritty-grade terminals with true color, mouse support, scrollback search and clickable URLs
 - **Auto-restart** — Crashed processes restart automatically with exponential backoff
@@ -114,6 +114,8 @@ cargo build --release -p tuxflow
 ./target/release/tuxflow
 ```
 
+Remote projects need the static `tuxflow-host` helper to keep their data on the host. Build it once with `rustup target add x86_64-unknown-linux-musl && make host`; it is staged beside the app in `target/release`, where TuxFlow finds it. Without it, remote projects keep their settings and tasks on the desktop.
+
 ## Quick Start
 
 ```bash
@@ -126,6 +128,8 @@ TuxFlow auto-detects your tech stack and suggests commands. Add processes, agent
 ## Configuration
 
 Processes added through the GUI are saved to `~/.config/tuxflow/projects.toml`. Global settings are managed through the Settings window (`Ctrl+,`) and stored at `~/.config/tuxflow/settings.toml`. Scheduled tasks live beside them in `~/.config/tuxflow/schedule.toml`.
+
+A remote project on an x86_64 host keeps its settings and tasks on that host instead: TuxFlow installs a small helper, `tuxflow-host`, into the host's `~/.local/bin` and keeps the data in `~/.local/share/tuxflow/host.toml` there. The first connection moves this machine's copy over, and from then on every desktop and the phone read and change the one on the host. Your own sidebar (which projects are open and expanded) stays in `projects.toml`. Before a change, at most once a day, the host copies the file into `backups/` beside it and keeps the last seven; to put one back, run `~/.local/bin/tuxflow-host restore <file>` on the host (not `cp`, which open apps would ignore). Hosts of another architecture keep their data on the desktop as before.
 
 Optionally, you can create a `tuxflow.toml` in your project root for version-controlled config:
 
@@ -188,6 +192,7 @@ command="if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/bash -lc \"$SSH_ORI
 - **Terminal** — Opens an agent's tmux session in a full terminal, with the phone's own keyboard (voice typing included) and a row of extra keys: Esc, Ctrl, Tab, Alt, `/`, Enter and a cursor pad (hold, drag toward an arrow, lift). The row is configurable in Settings
 - **Alerts** — While the app is open, an agent whose bell goes unanswered raises a notification showing the end of its screen. Reply from the notification, or tap one of the two choices when the agent is asking a numbered question
 - **Images** — Attach a photo from the key row, the keyboard or Android's Share menu. It is shrunk and stripped of its location data, uploaded to the host and its path handed to the agent, as a file dropped on the desktop would be
+- **Tasks** — The host's tasks on one agenda, grouped by day, with the next one under each project and a calendar badge in the header for overdue and today. Add a task, tick it off, delete it, or hand it to a running agent of its project, which opens that agent's terminal
 - **Login** — The app makes its own key in the Android Keystore, where it never leaves the phone, and trusts the host key on first connection. It shows the `authorized_keys` line to add on the host, which limits the key to the picker: no shell, no forwarding
 
 ```

@@ -89,8 +89,10 @@
         <dd>Hold to talk to an agent running on the server. The recording comes from this machine over the same SSH connection.</dd>
         <dt>Editor and git follow</dt>
         <dd>The editor button opens the project on the host, and the git view works over SSH.</dd>
+        <dt>The server keeps the project</dt>
+        <dd>Its commands, name, icon and tasks are stored on the host, so your phone and every desktop see the same project.</dd>
       </dl>
-      <p class="place-note">Needs <code>ssh</code> here and <code>tmux</code> on the host. Without tmux, processes still run but stop with the connection.</p>
+      <p class="place-note">Needs <code>ssh</code> here and <code>tmux</code> on the host. Without tmux, processes still run but stop with the connection. Keeping the project on the host needs an x86_64 server; others keep it on the desktop.</p>
     </article>
   </div>
 </section>
@@ -107,7 +109,7 @@
       <dt>See how much is left</dt>
       <dd>A ring in the header shows the Claude Code or Codex limit you are closest to, with every account's 5-hour and weekly windows a click away.</dd>
       <dt>Answer from your phone</dt>
-      <dd>On a server, <code>tuxflow-agents</code> lists your agents for any SSH client, and the Android app attached to every release adds alerts, quick replies and photo upload.</dd>
+      <dd>On a server, <code>tuxflow-agents</code> lists your agents for any SSH client, and the Android app attached to every release adds alerts, quick replies, photo upload and the project's tasks.</dd>
       <dt>Let the agent read your logs</dt>
       <dd>An MCP server lets agents list processes, read their output, and start, stop or restart them. They can also keep the project's schedule, put text on your clipboard and hand you files, even from a server.</dd>
     </dl>
@@ -166,7 +168,7 @@
       </div>
       <div>
         <dt>A schedule per project</dt>
-        <dd>Dated tasks on one agenda, the next one on each project's card, and a reminder when a task's time comes.</dd>
+        <dd>Dated tasks on one agenda, the next one on each project's card, and a reminder when a task's time comes. Hand a task to an agent and it starts on it.</dd>
       </div>
       <div>
         <dt>Picks up conversations</dt>

@@ -490,6 +490,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun open(agent: Agent) {
+        // Picked again in the sidebar: it is the terminal beside it already.
+        val shown = (screen as? Screen.Terminal)?.agent
+        if (shown != null && shown.session == agent.session && endedWith == null) return
         when {
             agent.running -> openTerminal(agent, Remote.attachCommand(agent))
             agent.resume || agent.pick -> starting = agent
@@ -521,6 +524,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     var onBell: () -> Unit = {}
 
+    /** Whether the window is wide enough for the list beside a terminal ([Layout.wide]); set by the UI. */
+    var wide = false
+
+    /** The list beside an open terminal on a wide screen; the bar's toggle hides it, remembered. */
+    var sidebarShown by mutableStateOf(app.getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).getBoolean(SIDEBAR, true))
+        private set
+
+    fun showSidebar(shown: Boolean) {
+        if (shown == sidebarShown) return
+        sidebarShown = shown
+        getApplication<Application>().getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).edit().putBoolean(SIDEBAR, shown).apply()
+    }
+
     /** The directory of the project last opened here, listed first (`AgentList.projects`). */
     var lastOpened by mutableStateOf(app.getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).getString(LAST_OPENED, null))
         private set
@@ -531,6 +547,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             lastOpened = agent.dir
             getApplication<Application>().getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).edit().putString(LAST_OPENED, agent.dir).apply()
         }
+        // Beside the list another agent can be picked while one is open: one
+        // live terminal at a time, the old one detached as Back would.
+        (screen as? Screen.Terminal)?.session?.finishIfRunning()
         lateinit var session: TerminalSession
         val transport = SshTransport(
             r,
@@ -552,7 +571,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         )
         transport.session = session
         AlertService.dismiss(getApplication(), agent.session)
-        stopPolling()
+        // The poll stops with the list leaving the screen (AgentsScreen), not
+        // here: beside a terminal on a wide screen the list stays and polls.
         endedWith = null
         reconnecting = false
         screen = Screen.Terminal(agent, command, session)
@@ -635,9 +655,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (uris.size > picked.size) {
             Toast.makeText(app, "Only the first ${Images.MAX_COUNT} images go.", Toast.LENGTH_SHORT).show()
         }
-        // Back to the list, where the user picks the agent.
+        // Back to the list, where the user picks the agent: beside the
+        // terminal on a wide screen, else in its place.
         settingsOpen = false
-        if (screen is Screen.Terminal) closeTerminal()
+        if (wide) showSidebar(true) else if (screen is Screen.Terminal) closeTerminal()
     }
 
     fun cancelShare() {
@@ -712,3 +733,4 @@ private const val SEND_MAX = 4096
 /** The list's own preferences: which project was opened last. */
 private const val LIST_PREFS = "list"
 private const val LAST_OPENED = "last_opened"
+private const val SIDEBAR = "sidebar"

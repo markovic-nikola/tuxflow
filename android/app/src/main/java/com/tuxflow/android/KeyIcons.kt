@@ -25,6 +25,9 @@ object KeyIcons {
     val Left = icon("Left", "M19 12H5M11 6l-6 6 6 6")
     val Right = icon("Right", "M5 12h14M13 6l6 6-6 6")
 
+    /** A window with its left column ruled off: the list beside the terminal, shown or hidden. */
+    val Sidebar = icon("Sidebar", "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16")
+
     /** Four ways out from the middle: the arrow keys as one [CursorPad]. */
     val Pad = icon("Pad", "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3")
 

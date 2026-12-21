@@ -1,6 +1,8 @@
 package com.tuxflow.android
 
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.focus.focusRequester
@@ -107,22 +109,48 @@ import com.termux.view.TerminalView
 
 @Composable
 fun TuxFlowApp(model: AppModel) {
-    Box(
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .background(Tf.Ground)
             .safeDrawingPadding(),
     ) {
-        when (val s = model.screen) {
-            Screen.Setup -> SetupScreen(model)
-            Screen.Agents -> AgentsScreen(model)
-            // A view per session: an alert can switch agents while a terminal is
-            // open, and the old view would stay bound to the old session.
-            is Screen.Terminal -> key(s.session) { TerminalScreen(model, s) }
+        val wide = Layout.wide(maxWidth.value, maxHeight.value)
+        SideEffect { model.wide = wide }
+        val s = model.screen
+        val terminal = s as? Screen.Terminal
+        // The list: on its own, or beside the terminal on a wide screen
+        // unless the bar's toggle hid it.
+        val listShown = s == Screen.Agents || (terminal != null && wide && model.sidebarShown)
+        if (s == Screen.Setup) {
+            SetupScreen(model)
+        } else {
+            // One Row in every mode, each pane behind its own `if`: Compose
+            // keeps a call's state by where it is written, so the terminal's
+            // view outlives the sidebar coming and going (and a rotation).
+            Row(Modifier.fillMaxSize()) {
+                if (listShown) {
+                    Box(if (wide) Modifier.width(Layout.SIDEBAR_DP.dp).fillMaxHeight() else Modifier.weight(1f)) {
+                        AgentsScreen(model)
+                    }
+                }
+                if (listShown && wide) Box(Modifier.width(1.dp).fillMaxHeight().background(Tf.Hairline))
+                if (terminal != null) {
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        // A view per session: picking another agent (or an alert)
+                        // switches sessions, and the old view would stay bound to the old one.
+                        key(terminal.session) { TerminalScreen(model, terminal, wide) }
+                    }
+                } else if (wide) {
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        CenterNote("Pick an agent", "Its terminal opens here, beside the list.")
+                    }
+                }
+            }
         }
         model.hostKey?.let { HostKeyDialog(model, it) }
         model.starting?.let { StartSheet(model, it) }
-        if (model.agendaOpen && model.screen == Screen.Agents) AgendaScreen(model)
+        if (model.agendaOpen && listShown) AgendaScreen(model)
         model.taskOpen?.let { TaskSheet(model, it) }
         model.adding?.let { AddTaskSheet(model, it) }
         if (model.settingsOpen) SettingsScreen(model)
@@ -271,6 +299,7 @@ private fun HostKeyDialog(model: AppModel, k: HostKeyProblem) {
 
 // ---- Agents ----------------------------------------------------------------
 
+/** The list screen; on a wide screen also the sidebar of the open terminal. */
 @Composable
 private fun AgentsScreen(model: AppModel) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -351,7 +380,7 @@ private fun AgentsScreen(model: AppModel) {
                 "No agents on ${server?.label} yet",
                 "Agents show up here once TuxFlow on your desktop has a project on this server with an agent in it.",
             )
-            else -> AgentList(model, list, query)
+            else -> AgentList(model, list, query, open = (model.screen as? Screen.Terminal)?.agent?.session)
         }
     }
 }
@@ -405,7 +434,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit, onClose: () -
 }
 
 @Composable
-private fun AgentList(model: AppModel, list: AgentList, query: String) {
+private fun AgentList(model: AppModel, list: AgentList, query: String, open: String? = null) {
     val dim = model.problem != null
     val context = LocalContext.current
     LazyColumn(
@@ -444,7 +473,7 @@ private fun AgentList(model: AppModel, list: AgentList, query: String) {
                     agenda.hintFor(p.dir)?.let { next -> DueLine(next, agenda) { model.openTask(next.id) } }
                 }
                 for (a in p.agents) {
-                    AgentRow(a, list.now, choosing = model.sharing != null) {
+                    AgentRow(a, list.now, choosing = model.sharing != null, open = a.session == open) {
                         when {
                             model.sharing == null -> model.open(a)
                             !list.has("upload") -> {}
@@ -460,12 +489,14 @@ private fun AgentList(model: AppModel, list: AgentList, query: String) {
 }
 
 @Composable
-private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, onClick: () -> Unit) {
+private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, open: Boolean = false, onClick: () -> Unit) {
     val state = a.state(now)
     // Two lines at most: the agent and its state, then what it is about.
     val waiting = state == AgentState.Waiting
     Row(
         Modifier.fillMaxWidth().heightIn(min = 44.dp)
+            // The agent whose terminal is beside the list, as the desktop marks the selected row.
+            .then(if (open) Modifier.background(Tf.Remote.copy(alpha = 0.12f)) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(start = 18.dp, end = 14.dp, top = 5.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -667,8 +698,10 @@ private fun ShareBanner(count: Int, serverTakes: Boolean, onCancel: () -> Unit) 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
-    BackHandler { model.closeTerminal() }
+private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = false) {
+    // Composed after the list beside it, so this handler is asked first:
+    // Back while shared images wait for an agent cancels that, as on the list.
+    BackHandler { if (wide && model.sharing != null) model.cancelShare() else model.closeTerminal() }
     val latches = remember(s.session) { KeyLatches() }
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -695,7 +728,13 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal) {
             Modifier.fillMaxWidth().height(36.dp).background(Tf.Chrome),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BackButton(Modifier.fillMaxHeight().width(64.dp)) { model.closeTerminal() }
+            if (wide) {
+                // The list is beside the terminal (or a tap away): the button
+                // shows and hides it; Back still detaches.
+                SidebarButton(model.sidebarShown, Modifier.fillMaxHeight().width(64.dp)) { model.showSidebar(!model.sidebarShown) }
+            } else {
+                BackButton(Modifier.fillMaxHeight().width(64.dp)) { model.closeTerminal() }
+            }
             Text(
                 buildAnnotatedString {
                     withStyle(SpanStyle(color = Tf.Text, fontWeight = FontWeight.SemiBold)) { append(s.agent.title) }
@@ -934,6 +973,17 @@ internal fun BackButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
                 style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
         }
+    }
+}
+
+/** The terminal bar's sidebar toggle on a wide screen, gold while the list is shown. */
+@Composable
+private fun SidebarButton(shown: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.clickable(role = Role.Button, onClickLabel = if (shown) "Hide the list" else "Show the list", onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(KeyIcons.Sidebar, contentDescription = "Agent list", tint = if (shown) Tf.Remote else Tf.Text, modifier = Modifier.size(20.dp))
     }
 }
 

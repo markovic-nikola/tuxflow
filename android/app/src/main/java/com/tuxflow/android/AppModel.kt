@@ -211,7 +211,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             busy = true
             if (load()) {
-                screen = Screen.Agents
+                show(Screen.Agents)
                 onConnected()
             }
             busy = false
@@ -575,7 +575,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         // here: beside a terminal on a wide screen the list stays and polls.
         endedWith = null
         reconnecting = false
-        screen = Screen.Terminal(agent, command, session)
+        show(Screen.Terminal(agent, command, session))
     }
 
     /** Whether the server's tuxflow-agents takes images (`--upload`). */
@@ -692,13 +692,29 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Set by the terminal screen while its view exists. */
     var terminalView: com.termux.view.TerminalView? = null
 
+    /**
+     * The one way [screen] changes. The terminal it leaves gives up its focus
+     * first: Android looks for a new focus the moment a focused view is
+     * removed, which is while Compose applies the change, and that search
+     * makes the agent list beside it compose more rows, which Compose refuses
+     * by crashing the app. Not focusable rather than only cleared, or with a
+     * hardware keyboard Android would hand the focus straight back to it.
+     */
+    private fun show(next: Screen) {
+        val leaving = (screen as? Screen.Terminal)?.session
+        if (leaving != null && leaving !== (next as? Screen.Terminal)?.session) {
+            terminalView?.isFocusable = false
+            terminalView = null
+        }
+        screen = next
+    }
+
     /** Back from a terminal: closing the channel detaches; the agent keeps running. */
     fun closeTerminal() {
         (screen as? Screen.Terminal)?.session?.finishIfRunning()
-        terminalView = null
         endedWith = null
         reconnecting = false
-        screen = Screen.Agents
+        show(Screen.Agents)
         refresh()
     }
 
@@ -706,12 +722,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         stopPolling()
         settingsOpen = false
         (screen as? Screen.Terminal)?.session?.finishIfRunning()
-        terminalView = null
-        screen = Screen.Setup
+        show(Screen.Setup)
     }
 
     fun backToAgents() {
-        if (server != null) screen = Screen.Agents
+        if (server != null) show(Screen.Agents)
     }
 
     private fun describe(e: Exception): String = when (e) {

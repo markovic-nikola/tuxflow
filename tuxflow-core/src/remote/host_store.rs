@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tuxflow_model::host::{ApplyRequest, HostState, Op, Snapshot, Version};
 
 use super::{ssh_permit, ssh_stream_stdin};
-use crate::config::persist::{read_toml, write_toml};
+use crate::config::persist::{config_file, read_toml, write_toml};
 use crate::util::update;
 
 /// Overrides where the binary to install is taken from (e2e, development).
@@ -161,17 +161,19 @@ struct Cached {
     state: HostState,
 }
 
-fn cache_dir() -> PathBuf {
+fn state_dir() -> PathBuf {
     dirs::state_dir()
         .unwrap_or_else(|| PathBuf::from(".local/state"))
         .join("tuxflow")
-        .join("hosts")
+}
+
+fn cache_dir() -> PathBuf {
+    state_dir().join("hosts")
 }
 
 /// A file name for `host`, whatever its alias holds.
-fn cache_file(host: &str) -> PathBuf {
-    let name: String = host
-        .chars()
+fn file_name(host: &str) -> String {
+    host.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || "-_.@".contains(c) {
                 c
@@ -179,8 +181,31 @@ fn cache_file(host: &str) -> PathBuf {
                 '_'
             }
         })
-        .collect();
-    cache_dir().join(format!("{name}.toml"))
+        .collect()
+}
+
+fn cache_file(host: &str) -> PathBuf {
+    cache_dir().join(format!("{}.toml", file_name(host)))
+}
+
+/// Keep projects.toml and schedule.toml as they are, once per host, before
+/// this desktop's copies of what `host` keeps now leave them: a second
+/// alias's tasks, or those of a desktop that connected after another had
+/// started the host's file, were never imported and exist only there.
+/// Never written over. Returns where they are.
+pub fn keep_originals(host: &str) -> std::io::Result<PathBuf> {
+    let dir = state_dir().join("before-host-move").join(file_name(host));
+    std::fs::create_dir_all(&dir)?;
+    for name in ["projects.toml", "schedule.toml"] {
+        let (from, to) = (config_file(name), dir.join(name));
+        if from.exists() && !to.exists() {
+            // Aside first: a copy cut short must not pass for the kept one.
+            let tmp = dir.join(format!("{name}.tmp"));
+            std::fs::copy(&from, &tmp)?;
+            std::fs::rename(&tmp, &to)?;
+        }
+    }
+    Ok(dir)
 }
 
 /// Every host's cached state, for the start of a run.

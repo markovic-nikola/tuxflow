@@ -478,6 +478,11 @@ impl Mirror {
         Some((self.next_seq, ops))
     }
 
+    /// The host has confirmed every change made here.
+    pub fn settled(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     pub fn has_unsent(&self) -> bool {
         self.next_seq > self.sent
     }

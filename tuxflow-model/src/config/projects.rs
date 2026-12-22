@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::persist::{Baseline, config_file, read_toml, save_merged};
-use crate::config::schedule::{remote_key, split_remote_key};
+use crate::config::schedule::{on_host, remote_key, split_remote_key};
 use crate::config::schema::ProcessConfig;
 use crate::host::{HostProject, HostState, Mirror, Op};
 
@@ -60,8 +60,8 @@ pub struct SavedProjects {
     baseline: Baseline,
     /// Hosts that keep their projects' definitions, by the alias in their
     /// keys (design/host-owned-state.md). A key on one of them reads from
-    /// and writes to the host; this file's entries for it are left as they
-    /// were, frozen, for a TuxFlow that predates the move. Only
+    /// and writes to the host, and this file's own entries for it leave
+    /// once the host has them ([`Self::retire_copies`]). Only
     /// `directories` and `expanded` — how THIS desktop arranges its
     /// sidebar — stay here for every project.
     #[serde(skip)]
@@ -75,9 +75,19 @@ struct HostProjects {
     /// The mirror's view by directory, icons as this desktop's
     /// `ssh://host/path` refs.
     view: BTreeMap<String, HostProject>,
+    /// This desktop's import was refused (the link dropped): the next
+    /// connect sends it again, and until then this file's copies are the
+    /// only ones.
+    import_due: bool,
 }
 
 impl HostProjects {
+    fn importing(&self) -> bool {
+        self.mirror
+            .pending()
+            .any(|op| matches!(op, Op::ImportProjects { .. }))
+    }
+
     fn rebuild(&mut self, host: &str) {
         self.view = self
             .mirror
@@ -475,13 +485,15 @@ impl SavedProjects {
     /// found it. The first time (this desktop has never done so), this
     /// file's definitions for the host go with it: [`Op::ImportProjects`]
     /// adds the ones the host lacks and leaves the rest as the host has
-    /// them. Unconfirmed changes are kept.
+    /// them. Sent again if the host never got it. Unconfirmed changes are
+    /// kept.
     pub fn adopt_host(&mut self, host: &str, state: HostState) {
-        let first = !self.hosts.contains_key(host);
+        let first = self.hosts.get(host).is_none_or(|p| p.import_due);
         let local = first.then(|| self.local_projects_for(host));
         let projects = self.hosts.entry(host.to_string()).or_default();
         projects.mirror.adopt(state);
         if let Some(local) = local {
+            projects.import_due = false;
             projects
                 .mirror
                 .queue(Op::ImportProjects { projects: local });
@@ -513,7 +525,9 @@ impl SavedProjects {
         let Some(projects) = self.hosts.get_mut(host) else {
             return 0;
         };
+        let importing = projects.importing();
         let lost = projects.mirror.refused(through);
+        projects.import_due |= importing && !projects.importing();
         projects.rebuild(host);
         lost
     }
@@ -526,6 +540,38 @@ impl SavedProjects {
         self.hosts
             .get(host)
             .is_some_and(|projects| projects.mirror.has_unsent())
+    }
+
+    /// Whether this file still holds a copy of definitions `host` keeps
+    /// now, with nothing sent there left unconfirmed — this desktop's own
+    /// import above all, which a host may yet refuse. Ask after the host
+    /// ANSWERED (see `Schedule::has_copies`).
+    pub fn has_copies(&self, host: &str) -> bool {
+        self.hosts.get(host).is_some_and(|p| {
+            !p.import_due && p.mirror.settled() && p.mirror.confirmed().projects_imported
+        }) && (self.icons.keys())
+            .chain(self.names.keys())
+            .chain(self.process_order.keys())
+            .chain(self.deleted_processes.keys())
+            .chain(self.custom_commands.keys())
+            .chain(self.known_detected.keys())
+            .any(|key| on_host(key, host))
+    }
+
+    /// Take the copies [`Self::has_copies`] tells of out of this file.
+    pub fn retire_copies(&mut self, host: &str) {
+        fn retire<V>(entries: &mut BTreeMap<String, V>, host: &str) {
+            entries.retain(|key, _| !on_host(key, host));
+        }
+        if self.has_copies(host) {
+            retire(&mut self.icons, host);
+            retire(&mut self.names, host);
+            retire(&mut self.process_order, host);
+            retire(&mut self.deleted_processes, host);
+            retire(&mut self.custom_commands, host);
+            retire(&mut self.known_detected, host);
+            self.save();
+        }
     }
 
     pub fn owns_host(&self, host: &str) -> bool {
@@ -734,7 +780,7 @@ mod tests {
                 icon: Some("/srv/app/new.png".into()),
             }
         );
-        // This file keeps what it had, for a TuxFlow from before the move.
+        // This file's own copy is not written to.
         let reloaded = SavedProjects::load_from(&file);
         assert_eq!(
             reloaded.get_name("ssh://vps/srv/app").map(String::as_str),
@@ -783,6 +829,51 @@ mod tests {
         assert_eq!(saved.host_members("other"), None);
         saved.set_name("/home/me/site", "Site");
         assert!(!saved.has_host_ops("other"));
+    }
+
+    #[test]
+    fn this_files_copies_leave_once_the_host_confirmed_the_import() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("projects.toml");
+        let mut saved = SavedProjects::load_from(&file);
+        let key = "ssh://vps/srv/app";
+        for key in [key, "ssh://other/srv/app", "/home/me/site"] {
+            saved.add(key, &[]);
+            saved.set_name(key, "Named here");
+            saved.set_process_order(key, vec!["dev".into()]);
+        }
+        saved.record_expanded([(key.to_string(), false)]);
+
+        saved.adopt_host("vps", hosted_state());
+        // The import is still on its way.
+        saved.retire_copies("vps");
+        assert!(saved.names.contains_key(key));
+
+        // It does not arrive: the copies stay, and the next connect sends
+        // it again.
+        let (through, _) = saved.take_host_ops("vps").expect("the import");
+        saved.host_refused("vps", through);
+        saved.host_answered("vps", hosted_state(), None);
+        saved.retire_copies("vps");
+        assert!(saved.names.contains_key(key));
+        saved.adopt_host("vps", hosted_state());
+
+        let (through, ops) = saved.take_host_ops("vps").expect("the import again");
+        assert!(matches!(&ops[..], [Op::ImportProjects { projects }]
+            if projects["/srv/app"].name.as_deref() == Some("Named here")));
+        saved.host_answered("vps", hosted_state(), Some(through));
+        saved.retire_copies("vps");
+        assert!(!saved.has_copies("vps"));
+
+        let on_disk = SavedProjects::load_from(&file);
+        assert!(!on_disk.names.contains_key(key));
+        assert!(!on_disk.process_order.contains_key(key));
+        // How this desktop arranges its sidebar stays, as do other projects.
+        assert_eq!(on_disk.directories.len(), 3);
+        assert_eq!(on_disk.is_expanded(key), Some(false));
+        assert_eq!(on_disk.names.len(), 2);
+        assert_eq!(on_disk.process_order.len(), 2);
+        assert_eq!(saved.get_name(key).map(String::as_str), Some("On the host"));
     }
 
     #[test]

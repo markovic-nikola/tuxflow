@@ -724,12 +724,13 @@ fn a_remote_projects_tasks_live_on_its_host() {
         Duration::from_secs(75),
         || done(&mut mcp),
     );
-    // The desktop's own copy is left as it was: an older TuxFlow still reads it.
-    assert!(
-        !std::fs::read_to_string(&schedule)
-            .unwrap_or_default()
-            .contains("done")
-    );
+    // The desktop's own copy is gone, the file as it was kept aside.
+    let kept = |path: &std::path::Path| std::fs::read_to_string(path).unwrap_or_default();
+    assert!(!kept(&schedule).contains("seeded"), "{}", kept(&schedule));
+    let aside = e
+        .state
+        .join(format!("tuxflow/before-host-move/{HOST}/schedule.toml"));
+    assert!(kept(&aside).contains("Renew the cert"), "{}", kept(&aside));
 
     // After a relaunch the tasks are the host's.
     assert!(app.close().success());
@@ -833,9 +834,15 @@ fn a_remote_projects_definition_lives_on_its_host() {
     );
     assert!(directories().contains(&url));
 
-    // After a relaunch the project loads with the host's definition, and
-    // this file's copy is left as it was for an older TuxFlow.
+    // This file's own copy of the definition left it once the host had it.
+    let saved = || std::fs::read_to_string(&projects).unwrap_or_default();
+    assert!(!saved().contains("seeded"), "{}", saved());
+
+    // After a relaunch the project loads with the host's definition — also
+    // on a desktop with no cached copy of it, whose synced file no longer
+    // has one to load by.
     assert!(app.close().success());
+    std::fs::remove_dir_all(e.state.join("tuxflow/hosts")).unwrap();
     drop(app);
     let app = e.launch_with(&[], &env);
     let mut mcp = app.mcp("hp");
@@ -843,6 +850,5 @@ fn a_remote_projects_definition_lives_on_its_host() {
         mcp.status("extra").is_some()
     });
     assert!(mcp.status("seeded").is_some());
-    let saved = std::fs::read_to_string(&projects).unwrap();
-    assert!(!saved.contains("extra"), "{saved}");
+    assert!(!saved().contains("extra"), "{}", saved());
 }

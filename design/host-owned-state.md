@@ -296,14 +296,14 @@ to it:
    the host lacks and never touches one it has.
 4. From then on the desktop ignores its `projects.toml` and `schedule.toml`
    entries for that host (it keeps `directories` and `expanded`). It
-   **leaves them in the files, frozen**, so a desktop still on an older
-   release keeps working from a stale copy instead of an empty one. A later
-   release deletes them.
+   **left them in the files, frozen**, for the first releases, so a desktop
+   still on an older one kept working from a stale copy instead of an empty
+   one. Since phase 5 they are removed once the host has confirmed
+   everything this desktop sent it.
 
 **Recovery** is the same path: a host reinstalled without its file gets the
 import again, from the first desktop to connect. That desktop's offline
-cache (`hosts/<host>.toml`) is a newer source than the frozen entries and is
-used first when present. This matters because the host file is now the one
+cache (`hosts/<host>.toml`) is what it is started from. This matters because the host file is now the one
 real copy. Today `projects.toml` is backed up wherever the user syncs it;
 after the move, each desktop's cache is the copy.
 
@@ -311,7 +311,7 @@ after the move, each desktop's cache is the copy.
 
 - **Two aliases for one host on one desktop.** The first alias to connect
   imports its tasks, and the file then exists, so the other alias's local
-  tasks are never imported (they stay frozen in `schedule.toml`). Today
+  tasks are never imported (they are only in the copy phase 5 keeps, see Phases). Today
   those are separate projects anyway; merging them would need an import
   that adds missing ids, which could also resurrect tasks another client
   deleted.
@@ -356,7 +356,12 @@ Each phase ships on its own and leaves the app working.
    tasks gets the definitions through `Op::ImportProjects`, which only adds
    what the host lacks (see Migration). A definition another client changes
    reaches a loaded project at its next load.*
-5. **Retire the frozen copies** a couple of releases after 4.
+5. **Retire the frozen copies.** *Built 2026-12-22, two releases after 4:
+   a host's entries leave `projects.toml` and `schedule.toml` after it
+   answers with nothing of ours left unconfirmed, and both files are first
+   kept as they were in `$XDG_STATE_HOME/tuxflow/before-host-move/<host>/`.
+   A desktop with no cached state no longer has a stale copy to load by, so
+   it takes the host's file from the project's probe.*
 
 ### Later, each only when wanted
 
@@ -396,7 +401,8 @@ Each phase ships on its own and leaves the app working.
     restricted key;
   - `--apply set_done` from that key shows up on the desktop after a
     refresh;
-  - a relaunch reads from the host, not from the frozen entries.
+  - a relaunch reads from the host, not from this desktop's files, which no
+    longer hold a copy.
 - **Android:** state parsing and the shared grouping fixture.
 
 ## Open questions
@@ -405,6 +411,7 @@ Decided 2026-12-20: x86_64 hosts only for now, and hosts without the
 binary keep the desktop-owned fallback.
 
 1. **Frozen copies:** how many releases before phase 5 deletes them?
+   *Decided 2026-12-22: two (v0.2.63 moved them, v0.2.65 was out).*
 2. **Backups:** the host file becomes the source of truth, and each
    desktop's cache is the only other copy. Enough, or should
    `tuxflow-host` keep a few rotated backups beside the file? *Decided

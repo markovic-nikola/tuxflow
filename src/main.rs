@@ -2142,7 +2142,7 @@ impl App {
         // copy is already on disk costs no second round trip; one synced in
         // from another machine fetches exactly the file that machine picked.
         let key = self.projects[pidx].key();
-        let icon_plan = remote::icon::plan(self.saved.get_icon(&key).map(String::as_str), &key);
+        let saved_icon = self.saved.get_icon(&key).cloned();
         Task::perform(
             tokio::task::spawn_blocking(move || {
                 // Full detection, filtered here: the load list stays the
@@ -2161,6 +2161,14 @@ impl App {
                             Some(c) => c.process,
                             None => flatten_stacks(conservative),
                         };
+                        // None saved here, but the host's file names one:
+                        // this desktop has not taken that file yet, and a
+                        // detection must not replace the host's pick.
+                        let saved_icon = saved_icon.or_else(|| {
+                            let project = p.host_state.as_ref()?.projects.get(&dir)?;
+                            Some(remote::icon::host_ref(&host, project.icon.as_ref()?))
+                        });
+                        let icon_plan = remote::icon::plan(saved_icon.as_deref(), &key);
                         // Own ssh permit inside: the probe released its own
                         // on return and the fetch opens channels of its own.
                         let icon = (icon_plan != remote::icon::IconPlan::Ready)
@@ -3257,8 +3265,30 @@ impl App {
         self.saved
             .host_answered(host, state.clone(), projects_through);
         self.schedule.host_answered(host, state, tasks_through);
+        self.retire_host_copies(host);
         self.schedule_changed();
         self.reconcile_host_members(host)
+    }
+
+    /// `host` just answered: what the synced files still hold of the data
+    /// it keeps leaves them, once it has confirmed all of it (phase 5 of
+    /// design/host-owned-state.md). Not without a copy of the files first.
+    fn retire_host_copies(&mut self, host: &str) {
+        if !self.saved.has_copies(host) && !self.schedule.has_copies(host) {
+            return;
+        }
+        match host_store::keep_originals(host) {
+            Ok(kept) => {
+                self.saved.retire_copies(host);
+                self.schedule.retire_copies(host);
+                log::info!(
+                    "host store: this desktop's copies of {host}'s data removed; \
+                     the files as they were are in {}",
+                    kept.display()
+                );
+            }
+            Err(e) => log::warn!("host store: {host}'s copies stay, could not back them up: {e}"),
+        }
     }
 
     /// Changes handed over that did not reach the host: dropped from both
@@ -6399,6 +6429,7 @@ impl App {
                         }
                         self.host_links
                             .insert(host.clone(), HostLink::Owned { busy: false });
+                        self.retire_host_copies(&host);
                         self.schedule_changed();
                         self.reconcile_host_members(&host)
                     }
@@ -6520,30 +6551,41 @@ impl App {
                         icon,
                         host_state,
                     }) => {
-                        // The host's file as the probe read it: a host this
-                        // desktop already reads its data from takes it now,
+                        // The host's file as the probe read it is taken now,
                         // so the project loads with what the host holds.
                         let mut members = Task::none();
                         if let (Some(state), Some(host)) = (
                             host_state,
                             self.projects[pidx].location.host().map(String::from),
-                        ) && (self.saved.owns_host(&host) || self.schedule.owns_host(&host))
-                            // Every project of a host probes; only news counts.
-                            && self
+                        ) {
+                            // A desktop with no copy of this host's data
+                            // (its first run, its state directory gone) can
+                            // get here before the connect answers, and the
+                            // synced files hold no definitions to load by.
+                            // Definitions only. The tasks wait for the
+                            // connect, which compares this file's with what
+                            // it set out with (`carry_local_changes`): were
+                            // they taken and retired here first, every one
+                            // would read as removed by the user.
+                            if state.projects_imported && !self.saved.owns_host(&host) {
+                                self.saved.adopt_host(&host, state);
+                            } else if self
                                 .schedule
                                 .host_confirmed(&host)
-                                .is_none_or(|known| state.generation > known.generation)
-                        {
-                            members = self.host_answered(&host, state, None, None);
+                                // Every project of a host probes; only news counts.
+                                .is_some_and(|known| state.generation > known.generation)
+                            {
+                                members = self.host_answered(&host, state, None, None);
+                            }
                         }
                         // The host may have just said this project is gone.
                         let Some(pidx) = self.project_index(project) else {
                             return members;
                         };
                         let key = self.projects[pidx].key();
-                        if self.saved.get_name(&key).is_none()
-                            && let Some(name) = name
-                        {
+                        // The saved name may have come with the host's file
+                        // just now, after this project was listed.
+                        if let Some(name) = self.saved.get_name(&key).cloned().or(name) {
                             self.projects[pidx].name = name;
                         }
                         // Remote projects have no local dir to scan — the icon

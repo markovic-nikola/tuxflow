@@ -15,10 +15,10 @@
 //! is folded in beside the file: its tasks are listed, reminded and changed
 //! through the same methods, keyed `ssh://host/dir` like every remote
 //! project here, but a change to one becomes an [`Op`] for that host
-//! ([`Schedule::take_host_ops`]) instead of a write to this file. While a
-//! host is folded in, this file's own tasks for it are hidden, not deleted:
-//! they are the copy it was first imported from, and an older TuxFlow still
-//! reads them.
+//! ([`Schedule::take_host_ops`]) instead of a write to this file. The
+//! file's own tasks for such a host, the copy it was first imported from,
+//! are hidden at once and leave the file when the host has confirmed
+//! everything sent to it ([`Schedule::retire_copies`]).
 //!
 //! Unlike the other synced files this one is re-read while the app runs
 //! (every save ends by reading the file back, and the app reloads when the
@@ -175,6 +175,11 @@ pub fn split_remote_key(key: &str) -> Option<(&str, &str)> {
     let rest = key.strip_prefix("ssh://")?;
     let slash = rest.find('/')?;
     Some((&rest[..slash], &rest[slash..]))
+}
+
+/// Whether `key` names a project on `host`.
+pub(crate) fn on_host(key: &str, host: &str) -> bool {
+    split_remote_key(key).is_some_and(|(h, _)| h == host)
 }
 
 pub(crate) fn remote_key(host: &str, dir: &str) -> String {
@@ -546,6 +551,24 @@ impl Schedule {
         );
         for op in ops {
             self.queue(host, op);
+        }
+    }
+
+    /// Whether this file still holds a copy of tasks `host` keeps now, with
+    /// nothing sent there left unconfirmed. Ask after the host ANSWERED: a
+    /// cached state alone does not say it still has them.
+    pub fn has_copies(&self, host: &str) -> bool {
+        self.hosts
+            .get(host)
+            .is_some_and(|tasks| tasks.mirror.settled())
+            && self.tasks.values().any(|task| on_host(&task.project, host))
+    }
+
+    /// Take the copies [`Self::has_copies`] tells of out of this file.
+    pub fn retire_copies(&mut self, host: &str) {
+        if self.has_copies(host) {
+            self.tasks.retain(|_, task| !on_host(&task.project, host));
+            self.save();
         }
     }
 
@@ -1164,6 +1187,28 @@ mod tests {
         assert!(matches!(&ops[..], [Op::Prune { today }] if today == "2026-12-10"));
         // Never shown meanwhile.
         assert!(schedule.get("old").is_none());
+    }
+
+    #[test]
+    fn the_files_copies_leave_once_the_host_confirmed_everything() {
+        let (_dir, mut schedule, local, remote) = with_host();
+        let path = schedule.path.clone().unwrap();
+        schedule.set_done(&remote, true);
+        // A change on its way: a refusal could still need the copy.
+        schedule.retire_copies("vps");
+        assert!(schedule.tasks.contains_key(&remote));
+
+        let (through, ops) = schedule.take_host_ops("vps").unwrap();
+        let mut host = schedule.host_confirmed("vps").unwrap().clone();
+        host.apply_all(&ops);
+        schedule.host_answered("vps", host, Some(through));
+        assert!(!schedule.has_copies("other"));
+        schedule.retire_copies("vps");
+        assert!(!schedule.has_copies("vps"));
+        let on_disk = Schedule::load_from(&path, today());
+        assert_eq!(on_disk.tasks.keys().collect::<Vec<_>>(), [&local]);
+        // Still shown, from the host.
+        assert!(schedule.get(&remote).unwrap().is_done());
     }
 
     #[test]

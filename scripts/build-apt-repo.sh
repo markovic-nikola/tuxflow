@@ -36,6 +36,9 @@ apt-ftparchive --arch "$ARCH" packages pool \
 gzip -9cn "dists/$SUITE/$COMPONENT/binary-$ARCH/Packages" \
     > "dists/$SUITE/$COMPONENT/binary-$ARCH/Packages.gz"
 
+# Written outside dists/ first: inside it, apt-ftparchive would list Release's own
+# half-written self, with a wrong hash. A rerun's old signatures go too, for the same reason.
+rm -f "dists/$SUITE/Release" "dists/$SUITE/InRelease" "dists/$SUITE/Release.gpg"
 apt-ftparchive release \
     -o APT::FTPArchive::Release::Origin="$ORIGIN" \
     -o APT::FTPArchive::Release::Label="$ORIGIN" \
@@ -44,7 +47,8 @@ apt-ftparchive release \
     -o APT::FTPArchive::Release::Architectures="$ARCH" \
     -o APT::FTPArchive::Release::Components="$COMPONENT" \
     -o APT::FTPArchive::Release::Description="TuxFlow apt repository" \
-    "dists/$SUITE" > "dists/$SUITE/Release"
+    "dists/$SUITE" > Release.new
+mv Release.new "dists/$SUITE/Release"
 
 if [ "${APT_SIGN:-1}" = "1" ]; then
     # InRelease (inline-signed) is what modern apt fetches; Release.gpg is the

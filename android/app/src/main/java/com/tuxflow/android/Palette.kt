@@ -1,6 +1,8 @@
 package com.tuxflow.android
 
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 
 /**
  * The desktop app's colours (core `config/palette.rs` and the iced shell's
@@ -26,4 +28,12 @@ object Tf {
     val AttentionGround = Color(0xFF24161F)
     val Crashed = Color(0xFFF14C4C)
     val Stopped = Color(0xFF6B6B75)
+
+    /** The open project's card: the desktop's corner-to-corner wash and its ring (`CARD_WASH`, `OPEN_RING`). */
+    val OpenCard = Brush.linearGradient(
+        0f to lerp(Card, Remote, 0.10f),
+        0.55f to lerp(Card, Remote, 0.02f),
+        1f to Card,
+    )
+    val OpenRing = Remote.copy(alpha = 0.70f)
 }

@@ -43,7 +43,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -113,10 +116,20 @@ fun TuxFlowApp(model: AppModel) {
         Modifier
             .fillMaxSize()
             .background(Tf.Ground)
-            .safeDrawingPadding(),
+            // The keyboard is left out here and padded inside: measured with
+            // it, a tablet stopped being wide the moment a field took focus,
+            // which dropped the sidebar and the search box being typed into.
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
     ) {
         val wide = Layout.wide(maxWidth.value, maxHeight.value)
         SideEffect { model.wide = wide }
+        AppScreens(model, wide)
+    }
+}
+
+@Composable
+private fun AppScreens(model: AppModel, wide: Boolean) {
+    Box(Modifier.fillMaxSize().imePadding()) {
         val s = model.screen
         val terminal = s as? Screen.Terminal
         // The list: on its own, or beside the terminal on a wide screen
@@ -450,10 +463,26 @@ private fun AgentList(model: AppModel, list: AgentList, query: String, open: Str
             // pink as a whole; there is no separate card for it. The waiting
             // agent's own line says which one, for a project with several.
             val waiting = p.waiting(list.now)
+            // The project whose terminal is beside the list is lit as a whole,
+            // as the desktop lights its open card; the row alone looked stray.
+            val isOpen = open != null && p.agents.any { it.session == open }
+            val ground = when {
+                waiting -> SolidColor(Tf.AttentionGround)
+                isOpen -> Tf.OpenCard
+                else -> SolidColor(Tf.Card)
+            }
+            val ring = when {
+                waiting -> Tf.Attention.copy(alpha = if (isOpen) 0.75f else 0.45f)
+                isOpen -> Tf.OpenRing
+                else -> Tf.Hairline
+            }
+            // Gold over the waiting card's pink turned brown, so the row follows the card.
+            val openTint = if (waiting) Tf.Attention else Tf.Remote
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (waiting) Tf.AttentionGround else Tf.Card)
-                    .border(1.dp, if (waiting) Tf.Attention.copy(alpha = 0.45f) else Tf.Hairline, RoundedCornerShape(14.dp))
-                    .then(if (dim) Modifier.background(Color(0x55121217)) else Modifier),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(ground)
+                    .border(if (isOpen) 1.5.dp else 1.dp, ring, RoundedCornerShape(14.dp))
+                    .then(if (dim) Modifier.background(Color(0x55121217)) else Modifier)
+                    .padding(bottom = 6.dp),
             ) {
                 Row(Modifier.padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                     ProjectAvatar(p, model.icon(p))
@@ -473,7 +502,7 @@ private fun AgentList(model: AppModel, list: AgentList, query: String, open: Str
                     agenda.hintFor(p.dir)?.let { next -> DueLine(next, agenda) { model.openTask(next.id) } }
                 }
                 for (a in p.agents) {
-                    AgentRow(a, list.now, choosing = model.sharing != null, open = a.session == open) {
+                    AgentRow(a, list.now, choosing = model.sharing != null, openTint = openTint.takeIf { a.session == open }) {
                         when {
                             model.sharing == null -> model.open(a)
                             !list.has("upload") -> {}
@@ -489,16 +518,17 @@ private fun AgentList(model: AppModel, list: AgentList, query: String, open: Str
 }
 
 @Composable
-private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, open: Boolean = false, onClick: () -> Unit) {
+private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, openTint: Color? = null, onClick: () -> Unit) {
     val state = a.state(now)
     // Two lines at most: the agent and its state, then what it is about.
     val waiting = state == AgentState.Waiting
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp)
-            // The agent whose terminal is beside the list, as the desktop marks the selected row.
-            .then(if (open) Modifier.background(Tf.Remote.copy(alpha = 0.12f)) else Modifier)
+        // Inset and rounded inside the card, as the desktop's rows are.
+        Modifier.padding(horizontal = 6.dp).fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp))
+            // Tinted: the agent whose terminal is beside the list, as the desktop marks the selected row.
+            .then(if (openTint != null) Modifier.background(openTint.copy(alpha = 0.14f)) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = 18.dp, end = 14.dp, top = 5.dp, bottom = 7.dp),
+            .padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
             StatusDot(state)

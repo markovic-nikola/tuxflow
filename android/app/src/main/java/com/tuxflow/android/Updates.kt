@@ -26,8 +26,10 @@ import java.security.MessageDigest
  *
  * The phone app is installed from a file, so nothing updates it but itself:
  * it asks GitHub for the latest release (the one the desktop's update chip
- * reads), and when that is newer and carries `tuxflow-<version>-android.apk`
- * it offers it. The download is checked against the asset's SHA-256 digest
+ * reads) and offers the `tuxflow-<version>-android.apk` it carries when that
+ * is newer. The version is the APK's own, not the release's: a release that
+ * left the app as it was carries the last APK again (scripts/android-apk.sh),
+ * and that is no update. The download is checked against the asset's SHA-256 digest
  * from the same answer, and Android then checks that the APK is signed with
  * the key the installed app carries, so only our own build can replace us.
  */
@@ -57,15 +59,17 @@ object Updates {
     private data class GhAsset(val name: String, val size: Long, val digest: String? = null, val browser_download_url: String)
 
     @Serializable
-    private data class GhRelease(val tag_name: String, val html_url: String, val assets: List<GhAsset> = emptyList())
+    private data class GhRelease(val html_url: String, val assets: List<GhAsset> = emptyList())
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** The release in GitHub's answer, if it carries an APK; null for anything else. */
+    private val APK = Regex("""tuxflow-(\d+\.\d+\.\d+)-android\.apk""")
+
+    /** The APK in GitHub's answer about a release, the newest if it has several; null for anything else. */
     fun parse(answer: String): Release? = runCatching {
         val r = json.decodeFromString<GhRelease>(answer)
-        val version = r.tag_name.removePrefix("v")
-        val apk = r.assets.firstOrNull { it.name == "tuxflow-$version-android.apk" } ?: return null
+        val (version, apk) = r.assets.mapNotNull { a -> APK.matchEntire(a.name)?.let { it.groupValues[1] to a } }
+            .reduceOrNull { a, b -> if (newer(b.first, a.first)) b else a } ?: return null
         Release(version, apk.browser_download_url, apk.size, apk.digest?.removePrefix("sha256:"), r.html_url)
     }.getOrNull()
 

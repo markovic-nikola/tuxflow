@@ -27,11 +27,24 @@ class UpdatesTest {
     @Test
     fun a_release_without_an_apk_or_an_unreadable_answer_offers_nothing() {
         assertNull(Updates.parse(answer("v0.2.57", asset("tuxflow_0.2.57-1_amd64.deb"))))
-        // Another version's APK is not this release's.
-        assertNull(Updates.parse(answer("v0.2.59", asset("tuxflow-0.2.58-android.apk"))))
         assertNull(Updates.parse("""{"message":"API rate limit exceeded"}"""))
         assertNull(Updates.parse("not json"))
         assertNull(Updates.parse(answer("v0.2.59", asset("tuxflow-0.2.59-android.apk", digest = null)))?.sha256)
+    }
+
+    @Test
+    fun a_release_that_left_the_app_alone_offers_the_apk_it_carries_under_its_own_version() {
+        val r = Updates.parse(answer("v0.2.70", asset("tuxflow_0.2.70-1_amd64.deb"), asset("tuxflow-0.2.66-android.apk")))!!
+        assertEquals("0.2.66", r.version)
+        // No update for a device on it, one for a device that skipped it.
+        assertFalse(Updates.newer(r.version, "0.2.66"))
+        assertTrue(Updates.newer(r.version, "0.2.65"))
+    }
+
+    @Test
+    fun of_several_apks_the_newest_counts() {
+        val r = Updates.parse(answer("v0.2.70", asset("tuxflow-0.2.9-android.apk"), asset("tuxflow-0.2.66-android.apk")))!!
+        assertEquals("0.2.66", r.version)
     }
 
     @Test

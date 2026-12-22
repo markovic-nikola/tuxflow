@@ -6,8 +6,10 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-// One version for the whole repo: the workspace's, which scripts/release.sh
-// bumps (the first `version =` line of the root Cargo.toml).
+// The version of the release this APK is built in: the workspace's, which
+// scripts/release.sh bumps (the first `version =` line of the root Cargo.toml).
+// A release builds one only when the app changed since the last, which
+// scripts/android-apk.sh tells from android/ and the "../" files named here.
 val tuxflowVersion: String = Regex("""(?m)^version\s*=\s*"([^"]+)"""")
     .find(rootProject.file("../Cargo.toml").readText())!!.groupValues[1]
 val tuxflowVersionCode: Int = tuxflowVersion.split('.').map { it.takeWhile(Char::isDigit).toInt() }

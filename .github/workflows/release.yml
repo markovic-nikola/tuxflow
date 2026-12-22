@@ -114,7 +114,9 @@ jobs:
   # the job above created. A job of its own so a Gradle failure never holds up
   # the .deb, apt or AUR. The keystore and its passwords are repository
   # secrets; without them no APK is published (an unsigned or debug-signed one
-  # could never update the app people have).
+  # could never update the app people have). A release that left the app as it
+  # was carries the last APK again, under its own version, so phones are
+  # offered an update only when there is one (scripts/android-apk.sh).
   android:
     name: Android APK
     needs: build
@@ -123,9 +125,42 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Decide between a new APK and the last one
+        id: apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]
+            | select(.draft | not) | .tag_name as $tag | .assets[]
+            | select(.state == "uploaded") | .name
+            | capture("^tuxflow-(?<v>[0-9.]+)-android\\.apk$") | "\(.v) \($tag)"' > "$RUNNER_TEMP/apks"
+          decision=$(cut -d' ' -f1 "$RUNNER_TEMP/apks" | sort -u | scripts/android-apk.sh "${GITHUB_REF_NAME#v}")
+          echo "$decision"
+          read -r action version <<< "$decision"
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          if [ "$action" = reuse ]; then
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            # Any release that carries it will do; they are the same file.
+            echo "from=$(awk -v v="$version" '$1 == v { print $2; exit }' "$RUNNER_TEMP/apks")" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Attach the last APK again
+        if: steps.apk.outputs.action == 'reuse'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK: tuxflow-${{ steps.apk.outputs.version }}-android.apk
+          FROM: ${{ steps.apk.outputs.from }}
+        run: |
+          set -euo pipefail
+          gh release download "$FROM" --pattern "$APK" --dir "$RUNNER_TEMP"
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/$APK" --clobber
+
       - uses: ./.github/actions/android-setup
+        if: steps.apk.outputs.action == 'build'
 
       - name: Build the signed APK and attach it to the release
+        if: steps.apk.outputs.action == 'build'
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}

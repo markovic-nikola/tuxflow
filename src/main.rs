@@ -2488,10 +2488,19 @@ impl App {
             self.projects[pidx].entries[index].config.name,
             self.projects[pidx].name
         );
-        let (active, selected) = (self.active, self.projects[pidx].selected);
         self.projects[pidx].entries[index].remote_fresh_next = false;
+        self.keep_view(pidx, |app| app.start(pidx, index));
+    }
+
+    /// Run a start nobody clicked (an agent's tool call, an auto-restart,
+    /// a watched file's change, a session adopted from the host) without
+    /// what a click's start does: the user's selection and focus stay where
+    /// they are. A respawn on screen keeps the focus it had — its terminal
+    /// widget stays.
+    fn keep_view(&mut self, pidx: usize, start: impl FnOnce(&mut Self) -> Task<Event>) {
+        let (active, selected) = (self.active, self.projects[pidx].selected);
         // The only task a start returns is the click's terminal focus.
-        drop(self.start(pidx, index));
+        drop(start(self));
         self.active = active;
         self.projects[pidx].selected = selected;
     }
@@ -6621,7 +6630,6 @@ impl App {
                     .into_iter()
                     .map(str::to_string)
                     .collect();
-                let mut tasks = Vec::new();
                 for name in names {
                     let Some(index) = self.projects[pidx]
                         .entries
@@ -6657,9 +6665,9 @@ impl App {
                     if self.projects[pidx].entries[index].is_running() {
                         self.stop(pidx, index);
                     }
-                    tasks.push(self.start_fresh(pidx, index));
+                    self.keep_view(pidx, |app| app.start_fresh(pidx, index));
                 }
-                Task::batch(tasks)
+                Task::none()
             }
             Event::SelectProcess { project, index } => {
                 let Some(pidx) = self.project_index(project) else {
@@ -7153,10 +7161,9 @@ impl App {
                         && matches!(e.status, Status::Restarting(_) | Status::Reconnecting(_))
                 });
                 if due {
-                    self.start(pidx, index)
-                } else {
-                    Task::none()
+                    self.keep_view(pidx, |app| app.start(pidx, index));
                 }
+                Task::none()
             }
             Event::GitTick => {
                 // Every third tick fetches first — GTK's 60 s "poll git
@@ -11972,7 +11979,8 @@ impl App {
 
     /// An agent's tool call, answered through the oneshot it carries. The
     /// lifecycle half goes through the same paths as the sidebar's
-    /// buttons; logs come straight off the grid (fork patch 25).
+    /// buttons, but leaves the user on the process they are looking at
+    /// (`keep_view`); logs come straight off the grid (fork patch 25).
     fn handle_mcp_command(&mut self, project: u64, request: mcp::Request) -> Task<Event> {
         use tuxflow_core::mcp::bridge::{CommandResult, McpCommand};
         let Some(command) = request.take() else {
@@ -12134,21 +12142,14 @@ impl App {
             return Task::none();
         };
         let running = self.projects[pidx].entries[index].is_running();
-        let (result, task) = match action {
-            "start" if running => (
-                CommandResult::Error(format!("Process '{name}' is already running")),
-                Task::none(),
-            ),
-            "stop" if !running => (
-                CommandResult::Error(format!("Process '{name}' is not running")),
-                Task::none(),
-            ),
+        let result = match action {
+            "start" if running => {
+                CommandResult::Error(format!("Process '{name}' is already running"))
+            }
+            "stop" if !running => CommandResult::Error(format!("Process '{name}' is not running")),
             "stop" => {
                 self.stop(pidx, index);
-                (
-                    CommandResult::Ok(format!("Process '{name}' stopped")),
-                    Task::none(),
-                )
+                CommandResult::Ok(format!("Process '{name}' stopped"))
             }
             _ => {
                 if running {
@@ -12159,10 +12160,8 @@ impl App {
                 } else {
                     "restarted"
                 };
-                (
-                    CommandResult::Ok(format!("Process '{name}' {past}")),
-                    self.start_fresh(pidx, index),
-                )
+                self.keep_view(pidx, |app| app.start_fresh(pidx, index));
+                CommandResult::Ok(format!("Process '{name}' {past}"))
             }
         };
         log::info!(
@@ -12172,7 +12171,7 @@ impl App {
             }
         );
         let _ = reply.send(result);
-        task
+        Task::none()
     }
 
     /// Raise `toast`, replacing whatever is up, and time its exit.

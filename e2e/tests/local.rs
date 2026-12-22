@@ -4,7 +4,8 @@
 
 use std::time::Duration;
 
-use tuxflow_e2e::{E2e, Mcp, wait_for, wait_until};
+use serde_json::json;
+use tuxflow_e2e::{App, E2e, Mcp, wait_for, wait_until};
 
 const T: Duration = Duration::from_secs(20);
 
@@ -155,6 +156,82 @@ fn lifecycle_start_stop_restart_crash() {
     });
 }
 
+/// A process named `shown` in the scenarios about the view staying put:
+/// it writes down every line typed into it.
+fn shown_script(e: &E2e) -> std::path::PathBuf {
+    let r = e.root.display();
+    e.script(
+        "shown.sh",
+        &format!("while read -r line; do echo \"$line\" >> {r}/typed; done"),
+    )
+}
+
+/// `shown` is still selected, and typing `text` reaches it: the keyboard
+/// focus stayed too.
+fn assert_still_shown(e: &E2e, app: &App, text: &str) {
+    app.settle();
+    assert!(app.title().ends_with(": shown"), "now on {}", app.title());
+    app.type_text(&format!("{text}\n"));
+    wait_until(&format!("{text} typed into shown"), T, || {
+        e.read("typed").lines().any(|l| l == text)
+    });
+}
+
+/// An agent's start or restart, and the auto-restart that may follow it,
+/// leave the user on the process they are looking at.
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn a_process_started_over_mcp_does_not_take_the_view() {
+    let e = E2e::new("mcp-start");
+    let r = e.root.display();
+    let shown = shown_script(&e);
+    // Crashes on its second run only: started, restarted, auto-restarted.
+    let deploy = e.script(
+        "deploy.sh",
+        &format!(
+            "n=$(( $(cat {r}/deploy.count 2>/dev/null || echo 0) + 1 ))\n\
+             echo $n > {r}/deploy.count\n\
+             echo \"deploy run $n\"\n\
+             [ $n -eq 2 ] && exit 3\n\
+             exec sleep 100000"
+        ),
+    );
+    let dir = e.project(
+        "view",
+        &format!(
+            "[project]\nname = \"view\"\n\n\
+             [[process]]\nname = \"shown\"\ncommand = \"{}\"\n\n\
+             [[process]]\nname = \"deploy\"\ncommand = \"{}\"\nauto_restart = true\n",
+            shown.display(),
+            deploy.display()
+        ),
+    );
+    let app = e.launch(&[dir.to_str().unwrap()]);
+    let mut mcp = app.mcp("view");
+    app.select("shown");
+    app.chord("Ctrl+Alt+S");
+    wait_status(&mut mcp, "shown", "Running");
+
+    assert_still_shown(&e, &app, "before");
+
+    mcp.tool("start_process", json!({"process_name": "deploy"}))
+        .unwrap();
+    wait_until("deploy's first run", T, || {
+        e.read("deploy.count").trim() == "1"
+    });
+    wait_status(&mut mcp, "deploy", "Running");
+    assert_still_shown(&e, &app, "started");
+
+    mcp.tool("restart_process", json!({"process_name": "deploy"}))
+        .unwrap();
+    wait_until("deploy's auto-restart", T, || {
+        e.read("deploy.count").trim() == "3"
+    });
+    wait_status(&mut mcp, "deploy", "Running");
+    assert_still_shown(&e, &app, "restarted");
+    app.shot("still-on-shown");
+}
+
 #[test]
 #[ignore = "e2e: run scripts/e2e.sh"]
 fn composer_delivers_a_bracketed_paste_then_enter() {
@@ -274,8 +351,10 @@ fn a_watched_file_restarts_its_process() {
         &format!(
             "[project]\nname = \"watch\"\n\n[[process]]\nname = \"watched\"\n\
              command = \"{}\"\nstart_with_project = true\n\
-             restart_when_changed = [\"src/*.txt\"]\n",
-            watched.display()
+             restart_when_changed = [\"src/*.txt\"]\n\n\
+             [[process]]\nname = \"shown\"\ncommand = \"{}\"\n",
+            watched.display(),
+            shown_script(&e).display()
         ),
     );
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -283,6 +362,10 @@ fn a_watched_file_restarts_its_process() {
     let mut mcp = app.mcp("watch");
     wait_status(&mut mcp, "watched", "Running");
     wait_until("first run", T, || e.read("watched.count").trim() == "1");
+    app.select("shown");
+    app.chord("Ctrl+Alt+S");
+    wait_status(&mut mcp, "shown", "Running");
+    assert_still_shown(&e, &app, "before");
 
     // Files the patterns do not name change nothing. A negative needs a
     // window: three debounce periods.
@@ -304,6 +387,8 @@ fn a_watched_file_restarts_its_process() {
         let logs = mcp.logs("watched");
         logs.contains("watched run 1") && logs.contains("watched run 2")
     });
+    // The restart did not take the view from the process on screen.
+    assert_still_shown(&e, &app, "after");
 }
 
 #[test]

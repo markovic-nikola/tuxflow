@@ -51,7 +51,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -79,6 +81,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -450,11 +453,14 @@ private fun SearchField(query: String, onChange: (String) -> Unit, onClose: () -
 private fun AgentList(model: AppModel, list: AgentList, query: String, open: String? = null) {
     val dim = model.problem != null
     val context = LocalContext.current
+    val projects = list.projects(query, model.lastOpened)
+    val scroll = rememberLazyListState()
+    FollowOpen(scroll, projects, open)
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        state = scroll,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val projects = list.projects(query, model.lastOpened)
         if (projects.isEmpty()) {
             item { Text("No project or agent matches \"${query.trim()}\".", color = Tf.Secondary, fontSize = 14.sp, modifier = Modifier.padding(4.dp)) }
         }
@@ -514,6 +520,35 @@ private fun AgentList(model: AppModel, list: AgentList, query: String, open: Str
             }
         }
         item { Spacer(Modifier.height(12.dp)) }
+    }
+}
+
+/**
+ * Where the list stands when projects change places. A lazy list holds on to
+ * the card at its top edge, so one that moved above it (the project just
+ * opened, or one that started waiting) was out of sight. A list at its top
+ * stays there, and opening an agent goes back to it, or further down to the
+ * agent's card if waiting projects fill the screen; one the user scrolled is
+ * otherwise left alone.
+ */
+@Composable
+private fun FollowOpen(scroll: LazyListState, projects: List<Project>, open: String?) {
+    // Asked for while the new order is applied, before it is measured.
+    DisposableEffect(projects.map { it.dir }) {
+        if (!scroll.canScrollBackward) scroll.requestScrollToItem(0)
+        onDispose {}
+    }
+    DisposableEffect(open) {
+        if (open != null) scroll.requestScrollToItem(0)
+        onDispose {}
+    }
+    LaunchedEffect(open) {
+        if (open == null) return@LaunchedEffect
+        withFrameNanos {}
+        val at = projects.indexOfFirst { p -> p.agents.any { it.session == open } }
+        val layout = scroll.layoutInfo
+        val seen = layout.visibleItemsInfo.any { it.index == at && it.offset + it.size <= layout.viewportEndOffset }
+        if (at >= 0 && !seen) scroll.scrollToItem(at)
     }
 }
 

@@ -121,6 +121,11 @@ fn lifecycle_start_stop_restart_crash() {
     // The pid is written before the count, so a count read back names
     // its run's pid.
     wait_until("first run", T, || e.read("ticker.count").trim() == "1");
+    // It prints after counting itself: ended in between, a run would leave
+    // nothing in the terminal.
+    wait_until("the first run's line", T, || {
+        mcp.logs("ticker").contains("ticker run 1")
+    });
     let first_pid = e.read("ticker.pid");
     assert!(alive(&first_pid), "ticker's pid {first_pid} is not alive");
 
@@ -131,6 +136,9 @@ fn lifecycle_start_stop_restart_crash() {
     app.chord("Ctrl+Alt+S");
     wait_status(&mut mcp, "ticker", "Running");
     wait_until("second run", T, || e.read("ticker.count").trim() == "2");
+    wait_until("the second run's line", T, || {
+        mcp.logs("ticker").contains("ticker run 2")
+    });
 
     // Restart: a new process, the old one gone, nothing counted as a crash.
     let second_pid = e.read("ticker.pid");

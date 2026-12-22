@@ -2460,8 +2460,9 @@ impl App {
         }
     }
 
-    /// Bring a project the user just started into view in the sidebar
-    /// (see [`Event::RevealProject`]). Only for starts the user asked for:
+    /// Bring a project the user just started into view in the sidebar, with
+    /// the running ones, all if they fit (see [`Event::RevealProject`]).
+    /// Only for starts the user asked for:
     /// a crash restart, a file-watch restart or a phone-started session
     /// must not move the list under someone reading it.
     fn reveal_later(project: u64) -> Task<Event> {
@@ -6750,7 +6751,15 @@ impl App {
                 Task::batch([start, Self::reveal_later(project)])
             }
             Event::RevealProject(project) => {
-                reveal::reveal(self.sidebar_scroll.clone(), sidebar_card_id(project))
+                let running = (self.projects.iter())
+                    .filter(|p| p.has_running())
+                    .map(|p| sidebar_card_id(p.id))
+                    .collect();
+                reveal::reveal(
+                    self.sidebar_scroll.clone(),
+                    sidebar_card_id(project),
+                    running,
+                )
             }
             Event::Stop { project, index } => {
                 if let Some(pidx) = self.project_index(project) {

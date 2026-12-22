@@ -8,13 +8,13 @@ class AgentListTest {
         Agent(file = "$project/00-a.sh", project = project, dir = "/srv/$project", title = "claude", session = "tf-$project", running = running, rank = rank)
 
     @Test
-    fun projects_follow_the_desktop_sidebar_where_it_is_known() {
+    fun running_projects_come_first_each_part_in_the_desktop_sidebars_order() {
         val list = AgentList(
             protocol = 3,
             now = 0,
-            agents = listOf(agent("alpha", true, rank = 2), agent("beta", false, rank = 0), agent("gamma", true, rank = 1), agent("zeta", true), agent("delta", false)),
+            agents = listOf(agent("alpha", true, rank = 3), agent("beta", false, rank = 0), agent("gamma", true, rank = 1), agent("eta", false, rank = 2), agent("zeta", true), agent("delta", false)),
         )
-        assertEquals(listOf("beta", "gamma", "alpha", "zeta", "delta"), list.projects().map { it.name })
+        assertEquals(listOf("gamma", "alpha", "zeta", "beta", "eta", "delta"), list.projects().map { it.name })
     }
 
     @Test
@@ -60,7 +60,7 @@ class AgentListTest {
         )
         assertEquals(listOf("beta", "delta", "alpha", "gamma"), list.projects(first = "/srv/delta").map { it.name })
         assertEquals(listOf("delta"), list.projects("del", first = "/srv/delta").map { it.name })
-        assertEquals(listOf("beta", "alpha", "gamma", "delta"), list.projects(first = "/srv/gone").map { it.name })
+        assertEquals(listOf("beta", "alpha", "delta", "gamma"), list.projects(first = "/srv/gone").map { it.name })
     }
 
     @Test

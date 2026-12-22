@@ -550,3 +550,64 @@ fn a_project_dragged_in_the_sidebar_keeps_its_new_place() {
     app.shot("relaunched");
     assert_eq!(order(), Some(false));
 }
+
+/// The two top cards' titles with the sidebar's list at its top.
+const FIRST_TITLE: (u32, u32, u32, u32) = (50, 60, 130, 24);
+const SECOND_TITLE: (u32, u32, u32, u32) = (50, 173, 130, 24);
+/// The two lowest cards' titles with the last card at the list's bottom edge.
+const LAST_TITLE: (u32, u32, u32, u32) = (50, 665, 130, 24);
+const ABOVE_LAST_TITLE: (u32, u32, u32, u32) = (50, 552, 130, 24);
+/// A running local project's title (core `config/palette.rs`).
+const LOCAL_GREEN: [u8; 3] = [0x73, 0xc9, 0x91];
+
+#[test]
+#[ignore = "drives the app under Xvfb; run by scripts/e2e.sh"]
+fn a_started_project_comes_into_view_with_the_running_ones() {
+    let e = E2e::new("sidebar-reveal");
+    e.settings("[sidebar]\nrecent_first = true\n");
+    let dirs: Vec<String> = (1..=14)
+        .map(|n| {
+            let toml = format!(
+                "[project]\nname = \"proj{n:02}\"\n\n[[process]]\nname = \"p\"\ncommand = \"sleep 600\"\n"
+            );
+            let dir = e.project(&format!("proj{n:02}"), &toml);
+            format!("\"{}\"", dir.display())
+        })
+        .collect();
+    tuxflow_e2e::write(
+        &e.config.join("tuxflow/projects.toml"),
+        &format!("directories = [{}]\n", dirs.join(", ")),
+    );
+    let app = e.launch(&[]);
+    let green = |at| app.e.x.capture().find(at, LOCAL_GREEN, 40, 4).is_some();
+    // Starts a project with the list scrolled to its end.
+    let start = |n: usize| {
+        let name = format!("proj{n:02}");
+        let mut mcp = app.mcp(&name);
+        app.open_project(&name);
+        app.wheel_down(150, 500, 30);
+        app.settle();
+        app.chord("Ctrl+Alt+S");
+        wait_status(&mut mcp, "p", "Running");
+        app.settle();
+    };
+
+    // The second one lands below the first: both show, the list at its top.
+    start(12);
+    start(11);
+    app.shot("two-running");
+    wait_until("both running projects in view", T, || {
+        green(FIRST_TITLE) && green(SECOND_TITLE)
+    });
+
+    // More than fit: the started one, the last of the running ones, is
+    // brought in at the bottom edge, with running ones filling the rest.
+    // (As many stopped ones stay below, or it would show already.)
+    for n in [10, 9, 8, 7, 6] {
+        start(n);
+    }
+    app.shot("seven-running");
+    wait_until("the started project at the bottom of the list", T, || {
+        green(LAST_TITLE) && green(ABOVE_LAST_TITLE)
+    });
+}

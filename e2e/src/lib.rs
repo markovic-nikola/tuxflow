@@ -648,6 +648,11 @@ impl App<'_> {
         self.e.x.right_click(x, y);
     }
 
+    pub fn wheel_down(&self, x: i16, y: i16, notches: usize) {
+        self.focus();
+        self.e.x.wheel_down(x, y, notches);
+    }
+
     /// A left-button drag from `from` to `to`.
     pub fn drag(&self, from: (i16, i16), to: (i16, i16)) {
         self.focus();

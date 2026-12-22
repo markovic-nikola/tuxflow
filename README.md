@@ -187,7 +187,7 @@ command="if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/bash -lc \"$SSH_ORI
 
 ### The Android app
 
-`android/` holds a phone app built on the same picker, for one host at a time. It lists that host's agents in the desktop sidebar's order, with each project's icon, and shows which are working and which rang:
+`android/` holds a phone app built on the same picker, for one host at a time. It lists that host's agents in the desktop sidebar's order, running projects first, with each project's icon, and shows which are working and which rang:
 
 - **Terminal** — Opens an agent's tmux session in a full terminal, with the phone's own keyboard (voice typing included) and a row of extra keys: Esc, Ctrl, Tab, Alt, `/`, Enter and a cursor pad (hold, drag toward an arrow, lift). The row is configurable in Settings
 - **Alerts** — While the app is open, an agent whose bell goes unanswered raises a notification showing the end of its screen. Reply from the notification, or tap one of the two choices when the agent is asking a numbered question

@@ -245,6 +245,13 @@ impl Display {
         self.button(1, x, y);
     }
 
+    /// Turns the wheel down `notches` times at (`x`, `y`).
+    pub fn wheel_down(&self, x: i16, y: i16, notches: usize) {
+        for _ in 0..notches {
+            self.button(5, x, y);
+        }
+    }
+
     /// Presses the left button at `from`, moves to `to` in small steps (a
     /// drag is recognised by distance, and a hover target by where the
     /// pointer passes), and releases there.

@@ -292,12 +292,33 @@ fn composer_delivers_a_bracketed_paste_then_enter() {
 #[test]
 #[ignore = "e2e: run scripts/e2e.sh"]
 fn an_agent_waiting_on_background_work_wears_the_ring() {
+    background_ring("background-ring", &[]);
+}
+
+// The sidebar's lights are canvas shapes, which stock iced loses on both of
+// its fallbacks from Vulkan (vendor/VENDOR.md).
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn the_background_work_ring_draws_on_opengl() {
+    background_ring("background-ring-gl", &[("WGPU_BACKEND", "gl")]);
+}
+
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn the_background_work_ring_draws_on_tiny_skia() {
+    background_ring(
+        "background-ring-tiny-skia",
+        &[("ICED_BACKEND", "tiny-skia")],
+    );
+}
+
+fn background_ring(artifacts: &str, renderer: &[(&str, &str)]) {
     // The sidebar, clear of the status bar under it.
     const SIDEBAR: (u32, u32, u32, u32) = (0, 0, 290, 700);
     // The one row's dot, and the accent it wears.
     const DOT: (u32, u32, u32, u32) = (24, 122, 16, 18);
     const LOCAL_ACCENT: [u8; 3] = [115, 201, 145];
-    let e = E2e::new("background-ring");
+    let e = E2e::new(artifacts);
     let agent = e.script("fake-agent.sh", "echo 'agent ready'\nexec sleep 600");
     let dir = e.project(
         "ring",
@@ -307,7 +328,7 @@ fn an_agent_waiting_on_background_work_wears_the_ring() {
             agent.display()
         ),
     );
-    let app = e.launch(&[dir.to_str().unwrap()]);
+    let app = e.launch_with(&[dir.to_str().unwrap()], renderer);
     let mut mcp = app.mcp("ring");
     wait_status(&mut mcp, "helper", "Running");
     wait_until("the agent's banner", T, || {
@@ -323,21 +344,10 @@ fn an_agent_waiting_on_background_work_wears_the_ring() {
     };
 
     let rest = app.shot("rest");
-    if rest.find(DOT, LOCAL_ACCENT, 40, 8).is_none() {
-        // Software OpenGL (llvmpipe, what CI's runner has) draws no canvas
-        // shape at all, the plain dot included: nothing to tell apart.
-        let log = app.log();
-        let backend = log
-            .split_once("Selected: AdapterInfo")
-            .and_then(|(_, selected)| selected.split_once("backend: "))
-            .map_or("", |(_, rest)| rest);
-        assert!(
-            backend.starts_with("Gl,"),
-            "no plain dot on the agent's row"
-        );
-        eprintln!("SKIPPED: this OpenGL renderer draws no status dots");
-        return;
-    }
+    assert!(
+        rest.find(DOT, LOCAL_ACCENT, 40, 8).is_some(),
+        "no plain dot on the agent's row"
+    );
     for (task, name) in [("monitor", "monitor-ring"), ("shell", "shell-ring")] {
         hook(&format!(
             "{{\"hook_event_name\":\"Stop\",\"background_tasks\":\

@@ -2,7 +2,7 @@
 members = ["tuxflow-model", "tuxflow-host", "tuxflow-core", "vendor/iced_term", "e2e"]
 # The spike is a frozen record with its own lockfile; it consumes
 # vendor/iced_term as an external path dep.
-exclude = ["spike"]
+exclude = ["spike", "vendor/iced_wgpu", "vendor/iced_tiny_skia"]
 
 # ONE version for the .deb and every binary in it: the update chip compares
 # the running binary's CARGO_PKG_VERSION against the latest release, so
@@ -10,6 +10,13 @@ exclude = ["spike"]
 # scripts/release.sh bumps the first `version = ` line, which is this one.
 [workspace.package]
 version = "0.2.68"
+
+# iced's two renderers, each with a one-place fix canvas shapes need (the
+# sidebar's status dots) wherever Vulkan is missing: vendor/VENDOR.md. Drop
+# an entry once the iced release in use has its fix.
+[patch.crates-io]
+iced_wgpu = { path = "vendor/iced_wgpu" }
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 
 # The app: the iced shell, built on the vendored iced_term fork.
 [package]

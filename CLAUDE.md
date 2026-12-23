@@ -109,6 +109,7 @@ src/                       # The app — package `tuxflow` (root), the iced shel
   mcp.rs                   # Per-project MCP bridge + remote forward wiring
 assets/icons/              # Vendored Adwaita symbolics embedded via include_bytes (README lists sources)
 vendor/iced_term/          # Hardened iced_term fork (MIT) — VENDOR.md documents every patch
+vendor/iced_wgpu, vendor/iced_tiny_skia  # iced's renderers + the fixes canvas shapes need off Vulkan ([patch.crates-io]; vendor/VENDOR.md)
 spike/iced-term-spike/     # Frozen spike record (own workspace; README = VTE-parity scorecard)
 e2e/                       # Package `tuxflow-e2e`: drives target/release/tuxflow under Xvfb (see Testing & CI)
   src/                     # lib.rs = sandbox + App + sweep, x11.rs = Xvfb/XTest/screenshots, mcp.rs = the oracle, sshd.rs = the host

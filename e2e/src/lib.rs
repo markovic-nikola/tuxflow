@@ -95,7 +95,7 @@ pub fn binary() -> PathBuf {
             )
         });
     let ws = workspace();
-    let newest = ["src", "tuxflow-core/src", "vendor/iced_term/src"]
+    let newest = ["src", "tuxflow-core/src", "vendor"]
         .iter()
         .filter_map(|d| newest_mtime(&ws.join(d)))
         .max();

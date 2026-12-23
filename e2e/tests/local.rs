@@ -294,6 +294,9 @@ fn composer_delivers_a_bracketed_paste_then_enter() {
 fn an_agent_waiting_on_background_work_wears_the_ring() {
     // The sidebar, clear of the status bar under it.
     const SIDEBAR: (u32, u32, u32, u32) = (0, 0, 290, 700);
+    // The one row's dot, and the accent it wears.
+    const DOT: (u32, u32, u32, u32) = (24, 122, 16, 18);
+    const LOCAL_ACCENT: [u8; 3] = [115, 201, 145];
     let e = E2e::new("background-ring");
     let agent = e.script("fake-agent.sh", "echo 'agent ready'\nexec sleep 600");
     let dir = e.project(
@@ -320,6 +323,21 @@ fn an_agent_waiting_on_background_work_wears_the_ring() {
     };
 
     let rest = app.shot("rest");
+    if rest.find(DOT, LOCAL_ACCENT, 40, 8).is_none() {
+        // Software OpenGL (llvmpipe, what CI's runner has) draws no canvas
+        // shape at all, the plain dot included: nothing to tell apart.
+        let log = app.log();
+        let backend = log
+            .split_once("Selected: AdapterInfo")
+            .and_then(|(_, selected)| selected.split_once("backend: "))
+            .map_or("", |(_, rest)| rest);
+        assert!(
+            backend.starts_with("Gl,"),
+            "no plain dot on the agent's row"
+        );
+        eprintln!("SKIPPED: this OpenGL renderer draws no status dots");
+        return;
+    }
     for (task, name) in [("monitor", "monitor-ring"), ("shell", "shell-ring")] {
         hook(&format!(
             "{{\"hook_event_name\":\"Stop\",\"background_tasks\":\

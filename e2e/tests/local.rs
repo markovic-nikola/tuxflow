@@ -286,6 +286,56 @@ fn composer_delivers_a_bracketed_paste_then_enter() {
     app.shot("sent");
 }
 
+/// Claude's `Stop` hook with a background task still running turns the
+/// agent's dot into the "waiting" ring; the turn that task starts when it
+/// ends (`UserPromptSubmit`) brings the plain dot back.
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn an_agent_waiting_on_background_work_wears_the_ring() {
+    // The sidebar, clear of the status bar under it.
+    const SIDEBAR: (u32, u32, u32, u32) = (0, 0, 290, 700);
+    let e = E2e::new("background-ring");
+    let agent = e.script("fake-agent.sh", "echo 'agent ready'\nexec sleep 600");
+    let dir = e.project(
+        "ring",
+        &format!(
+            "[project]\nname = \"ring\"\n\n[[process]]\nname = \"helper\"\n\
+             command = \"{}\"\ncategory = \"agent\"\nstart_with_project = true\n",
+            agent.display()
+        ),
+    );
+    let app = e.launch(&[dir.to_str().unwrap()]);
+    let mut mcp = app.mcp("ring");
+    wait_status(&mut mcp, "helper", "Running");
+    wait_until("the agent's banner", T, || {
+        mcp.logs("helper").contains("agent ready")
+    });
+    let hook = |hook: &str| {
+        let mut s = std::os::unix::net::UnixStream::connect(e.socket("ring")).unwrap();
+        let line = format!(
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"tuxflow/agent_event\",\
+             \"params\":{{\"process\":\"helper\",\"hook\":{hook}}}}}\n"
+        );
+        std::io::Write::write_all(&mut s, line.as_bytes()).unwrap();
+    };
+
+    let rest = app.shot("rest");
+    for (task, name) in [("monitor", "monitor-ring"), ("shell", "shell-ring")] {
+        hook(&format!(
+            "{{\"hook_event_name\":\"Stop\",\"background_tasks\":\
+             [{{\"type\":\"{task}\",\"status\":\"running\"}}]}}"
+        ));
+        wait_until(&format!("the ring for a {task}"), T, || {
+            app.capture().differs(&rest, SIDEBAR)
+        });
+        app.shot(name);
+        hook("{\"hook_event_name\":\"UserPromptSubmit\"}");
+        wait_until("the plain dot again", T, || {
+            !app.capture().differs(&rest, SIDEBAR)
+        });
+    }
+}
+
 #[test]
 #[ignore = "e2e: run scripts/e2e.sh"]
 fn a_second_launch_hands_its_project_to_the_running_window() {

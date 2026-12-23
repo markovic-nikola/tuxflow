@@ -161,6 +161,11 @@ pub struct ProcessEntry {
     /// while the user looks — the row keeps saying the agent stopped
     /// short, since the transcript's error line scrolls away.
     pub failure: Option<Failure>,
+    /// The agent's last turn ended with work of its own still running in
+    /// the background (a shell, a monitor, subagents), as its `Stop` hook
+    /// reported. Claude starts a turn when such a task ends, so the next
+    /// prompt or turn end always corrects it.
+    pub background: bool,
     /// "continue"s typed for the user since this agent last ended a turn
     /// properly (or its run began) — the count `AUTO_CONTINUE_MAX` caps.
     pub auto_continues: u32,
@@ -245,6 +250,7 @@ impl ProcessEntry {
             hooked: false,
             stall: None,
             failure: None,
+            background: false,
             auto_continues: 0,
             throwaway: false,
             dispose: false,

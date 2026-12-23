@@ -58,6 +58,11 @@ pub enum Light {
     Rest,
     /// Producing output: the core with the arc orbiting at `phase`.
     Working(f32),
+    /// Turn over, but work of its own still runs in the background (a
+    /// shell, a monitor, subagents): the core in a closed, still ring at
+    /// the arc's radius — the working light, come to rest. Picked over
+    /// three dots and a hollow disc, 2026-12-23.
+    Waiting,
     /// Running but getting nowhere — an agent retrying its API: a pause
     /// glyph (picked over a dashed ring around the core, 2026-11-05 — the
     /// ring read as "stuck working" but less at a glance). Told apart by
@@ -142,6 +147,13 @@ impl<Message> Program<Message> for StatusDot {
 
         match self.light {
             Light::Rest => frame.fill(&Path::circle(center, REST_R), self.color),
+            Light::Waiting => {
+                frame.fill(&Path::circle(center, CORE_R), self.color);
+                frame.stroke(
+                    &Path::circle(center, ARC_R),
+                    Stroke::default().with_color(self.color).with_width(ARC_W),
+                );
+            }
             Light::Stalled => {
                 let top = center.y - PAUSE_H / 2.0;
                 for x in [

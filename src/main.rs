@@ -2052,17 +2052,30 @@ impl App {
         };
         self.projects[pidx].entries[index].hooked = true;
         match event {
-            Some(AgentEvent::Finished) => {
+            Some(AgentEvent::Finished { running }) => {
                 let entry = &mut self.projects[pidx].entries[index];
                 entry.failure = None;
                 entry.auto_continues = 0;
+                entry.background = running.is_some();
                 self.mark_waiting(pidx, index, Attention::Finished);
-                self.notify_agent_idle(pidx, index, "finished");
+                let detail = match running {
+                    Some(running) => format!("finished, {running}"),
+                    None => String::from("finished"),
+                };
+                self.notify_agent_idle(pidx, index, &detail);
+            }
+            // It goes on by itself, so no badge and no banner.
+            Some(AgentEvent::Paused) => {
+                let entry = &mut self.projects[pidx].entries[index];
+                entry.failure = None;
+                entry.auto_continues = 0;
+                entry.background = true;
             }
             Some(AgentEvent::NeedsInput { reason }) => {
                 let entry = &mut self.projects[pidx].entries[index];
                 entry.failure = None;
                 entry.auto_continues = 0;
+                entry.background = false;
                 self.mark_waiting(pidx, index, Attention::NeedsYou);
                 let detail = reason.unwrap_or_else(|| String::from("needs you"));
                 self.notify_agent_idle(pidx, index, &detail);
@@ -2076,6 +2089,7 @@ impl App {
                 let auto_continue = retryable
                     && self.settings.tools.agent_auto_continue
                     && entry.auto_continues < processes::AUTO_CONTINUE_MAX;
+                entry.background = false;
                 entry.failure = Some(processes::Failure {
                     reason,
                     continue_at: auto_continue
@@ -2087,6 +2101,7 @@ impl App {
                 let entry = &mut self.projects[pidx].entries[index];
                 entry.attention = None;
                 entry.failure = None;
+                entry.background = false;
             }
             None => {}
         }
@@ -2442,6 +2457,7 @@ impl App {
                 // Until this run's hooks speak, its bell is the signal.
                 entry.hooked = false;
                 entry.failure = None;
+                entry.background = false;
                 entry.auto_continues = 0;
                 let name = entry.config.name.clone();
                 project.ports.clear(&name);
@@ -2868,6 +2884,7 @@ impl App {
         if !connection_loss {
             entry.attention = None;
             entry.failure = None;
+            entry.background = false;
         }
 
         // The terminal stays — it holds the run's output, which is what the
@@ -10065,6 +10082,8 @@ impl App {
             Light::Failed
         } else if entry.busy() {
             Light::Working(self.sweep.phase)
+        } else if entry.background {
+            Light::Waiting
         } else {
             Light::Rest
         };

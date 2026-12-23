@@ -146,8 +146,12 @@ pub fn remote_install_script() -> String {
 /// What a hook says about its agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
-    /// The turn ended.
-    Finished,
+    /// The turn ended. `running` says what it left going in the background
+    /// ("1 shell still running") — see [`left_running`].
+    Finished { running: Option<String> },
+    /// The turn ended only until a background task reports back
+    /// ([`awaits_background`]): nothing for the user to do yet.
+    Paused,
     /// A permission dialog or a question is waiting; `reason` is Claude's
     /// own wording when it gave one.
     NeedsInput { reason: Option<String> },
@@ -177,8 +181,10 @@ pub fn parse_event_line(line: &str) -> Option<(String, Option<AgentEvent>)> {
     let event = match field("hook_event_name")? {
         "Stop" => match field("last_assistant_message").and_then(closing_ask) {
             Some(ask) => Some(AgentEvent::NeedsInput { reason: Some(ask) }),
-            None if awaits_background(hook) => None,
-            None => Some(AgentEvent::Finished),
+            None if awaits_background(hook) => Some(AgentEvent::Paused),
+            None => Some(AgentEvent::Finished {
+                running: left_running(hook),
+            }),
         },
         "StopFailure" => Some(AgentEvent::Failed {
             reason: failure_reason(field("last_assistant_message"), field("error")),
@@ -204,8 +210,9 @@ pub fn parse_event_line(line: &str) -> Option<(String, Option<AgentEvent>)> {
 /// Background task types that END on their own and wake the agent when
 /// they do. A `shell` is left out on purpose: a dev server or a `tail -f`
 /// started in the background never ends, and counting it would hold back
-/// "finished" for the rest of the session.
-const WAKING_TASKS: &[&str] = &["subagent", "workflow", "teammate"];
+/// "finished" for the rest of the session — it is named in the banner
+/// instead ([`left_running`]). A `monitor` exists to wake the agent.
+const WAKING_TASKS: &[&str] = &["subagent", "workflow", "teammate", "monitor"];
 
 /// Statuses of a task that will not wake anyone any more, should Claude
 /// ever list one — an unknown status counts as still running.
@@ -225,16 +232,40 @@ const ENDED_STATUSES: &[&str] = &[
 /// "finished" banners, all but the last one false. An ask still gets
 /// through — [`parse_event_line`] checks for it first.
 fn awaits_background(hook: &serde_json::Value) -> bool {
-    let Some(tasks) = hook.get("background_tasks").and_then(|t| t.as_array()) else {
-        return false;
+    running_tasks(hook)
+        .iter()
+        .any(|t| WAKING_TASKS.contains(&t.as_str()))
+}
+
+/// What a finished turn left running, for its banner: "1 shell still
+/// running". Whether it is a test run or a dev server can't be told apart,
+/// so the user hears "finished" and what goes on beside it.
+fn left_running(hook: &serde_json::Value) -> Option<String> {
+    let tasks = running_tasks(hook);
+    let noun = if tasks.iter().all(|t| t == "shell") {
+        "shell"
+    } else {
+        "background task"
     };
+    match tasks.len() {
+        0 => None,
+        1 => Some(format!("1 {noun} still running")),
+        n => Some(format!("{n} {noun}s still running")),
+    }
+}
+
+/// The types of the background tasks still in flight at a `Stop`.
+fn running_tasks(hook: &serde_json::Value) -> Vec<String> {
     let field = |task: &serde_json::Value, k: &str| {
         task.get(k).and_then(|v| v.as_str()).map(str::to_lowercase)
     };
-    tasks.iter().any(|task| {
-        field(task, "type").is_some_and(|t| WAKING_TASKS.contains(&t.as_str()))
-            && field(task, "status").is_none_or(|s| !ENDED_STATUSES.contains(&s.as_str()))
-    })
+    hook.get("background_tasks")
+        .and_then(|t| t.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|task| field(task, "status").is_none_or(|s| !ENDED_STATUSES.contains(&s.as_str())))
+        .map(|task| field(task, "type").unwrap_or_default())
+        .collect()
 }
 
 /// The longest ask (or failure) quoted in a notification.
@@ -448,7 +479,7 @@ mod tests {
         let parse = |hook| parse_event_line(&line(hook)).map(|(_, e)| e);
         assert_eq!(
             parse(serde_json::json!({"hook_event_name": "Stop"})),
-            Some(Some(AgentEvent::Finished))
+            Some(Some(AgentEvent::Finished { running: None }))
         );
         assert_eq!(
             parse(serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"})),
@@ -596,27 +627,28 @@ mod tests {
         // a code block with a `?` inside — are finished turns.
         assert_eq!(
             stop("Why did it fail? The socket was stale.\n\nRemoved it; the forward is back up."),
-            Some(AgentEvent::Finished)
+            Some(AgentEvent::Finished { running: None })
         );
         assert_eq!(
             stop("Done — tests pass. Let me know if you want the light theme too."),
-            Some(AgentEvent::Finished)
+            Some(AgentEvent::Finished { running: None })
         );
         assert_eq!(
             stop("Here's the change:\n\n```rust\nlet x = y?;\n```"),
-            Some(AgentEvent::Finished)
+            Some(AgentEvent::Finished { running: None })
         );
-        assert_eq!(stop(""), Some(AgentEvent::Finished));
+        assert_eq!(stop(""), Some(AgentEvent::Finished { running: None }));
         // An older plugin's line, without the message.
         assert_eq!(
             parse_event_line(&line(serde_json::json!({"hook_event_name": "Stop"})))
                 .and_then(|(_, e)| e),
-            Some(AgentEvent::Finished)
+            Some(AgentEvent::Finished { running: None })
         );
     }
 
-    /// A turn that "ends" with subagents still out is a pause: no event
-    /// until the last one is back. A background shell never holds it.
+    /// A turn that "ends" with subagents or a monitor still out is a pause
+    /// until the last one is back. A background shell never holds it, but
+    /// the banner names it.
     #[test]
     fn a_stop_with_subagents_still_running_is_not_finished() {
         let stop = |msg: &str, tasks: serde_json::Value| {
@@ -629,24 +661,42 @@ mod tests {
         };
         let task = |ty: &str, status: &str| serde_json::json!({"type": ty, "status": status});
         let done = "Launched three reviewers; I'll report when they are back.";
-        // Hooks are live (`Some`), nothing to say (`None`).
         for ty in WAKING_TASKS {
             assert_eq!(
                 stop(done, serde_json::json!([task(ty, "running")])),
-                Some(None),
+                Some(Some(AgentEvent::Paused)),
                 "{ty}"
             );
         }
         assert_eq!(
             stop(done, serde_json::json!([{"type": "subagent"}])),
-            Some(None)
+            Some(Some(AgentEvent::Paused))
         );
-        // The last report's turn: nothing in flight, or only what never ends.
-        let finished = Some(Some(AgentEvent::Finished));
+        // The last report's turn: nothing in flight, or only what may never end.
+        let finished = Some(Some(AgentEvent::Finished { running: None }));
+        let beside = |running: &str| {
+            Some(Some(AgentEvent::Finished {
+                running: Some(running.into()),
+            }))
+        };
         assert_eq!(stop(done, serde_json::json!([])), finished);
         assert_eq!(
             stop(done, serde_json::json!([task("shell", "running")])),
-            finished
+            beside("1 shell still running")
+        );
+        assert_eq!(
+            stop(
+                done,
+                serde_json::json!([task("shell", "running"), task("shell", "running")])
+            ),
+            beside("2 shells still running")
+        );
+        assert_eq!(
+            stop(
+                done,
+                serde_json::json!([task("shell", "running"), task("new kind", "running")])
+            ),
+            beside("2 background tasks still running")
         );
         assert_eq!(
             stop(done, serde_json::json!([task("subagent", "completed")])),
@@ -707,7 +757,7 @@ mod tests {
         assert!(!sent.contains("review"), "{sent}");
         assert_eq!(
             parse_event_line(sent.trim()),
-            Some((String::from("claude"), None))
+            Some((String::from("claude"), Some(AgentEvent::Paused)))
         );
     }
 

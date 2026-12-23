@@ -241,7 +241,7 @@ class AlertService : Service() {
     private fun onList(list: AgentList, delaySecs: Int, server: Server) {
         lastList = list
         if (Build.VERSION.SDK_INT >= 36 && !onScreen.value) showGlance(Glance.of(list, delaySecs))
-        val due = list.agents.filter { it.running && it.rang > 0 && list.now - it.rang >= delaySecs }
+        val due = list.agents.filter { it.calls && list.now - it.rang >= delaySecs }
         val nm = NotificationManagerCompat.from(this)
         for (a in due) {
             if (notified[a.session] == a.rang) continue
@@ -351,7 +351,8 @@ class AlertService : Service() {
      */
     private fun alert(a: Agent, problem: String? = null, silent: Boolean = false): Notification {
         val lines = peeks[a.session]
-        val text = problem ?: a.summary.ifEmpty { "Needs you" }
+        val outcome = a.outcome?.replaceFirstChar(Char::uppercase)
+        val text = problem ?: listOfNotNull(outcome, a.summary.ifEmpty { null }).joinToString(" · ").ifEmpty { "Needs you" }
         val choices = SavedReplies.load(this).distinct().toTypedArray<CharSequence>()
         val replies = lastList?.has("send") == true
         return NotificationCompat.Builder(this, ALERTS)
@@ -361,7 +362,7 @@ class AlertService : Service() {
             .setContentText(text)
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    lines?.let(AgentScreen::tidy)?.ifEmpty { null }?.let { listOfNotNull(problem, it).joinToString("\n") } ?: text,
+                    lines?.let(AgentScreen::tidy)?.ifEmpty { null }?.let { listOfNotNull(problem ?: outcome, it).joinToString("\n") } ?: text,
                 ),
             )
             .apply {

@@ -7,6 +7,8 @@
 //! mention this crate. Keep its dependencies to plain Rust: it is meant to
 //! build as a small static binary for any host (design/host-owned-state.md).
 
+pub mod agent_turn;
+
 pub mod config {
     pub mod persist;
     pub mod projects;

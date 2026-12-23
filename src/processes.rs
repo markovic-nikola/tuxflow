@@ -164,9 +164,10 @@ pub struct ProcessEntry {
     /// The agent's last turn ended with work of its own still running in
     /// the background (a shell, a monitor, subagents), as its `Stop` hook
     /// reported. Claude starts a turn when such a task ends by itself, and
-    /// that turn's hooks correct it. Nothing else does, so what never ends
-    /// must not be counted (`agent_hooks::running_tasks`).
-    pub background: bool,
+    /// that turn's hooks correct it. One the user stops from Claude's
+    /// `/tasks` tells nobody, so [`Background::session_file`] is looked at
+    /// now and then.
+    pub background: Option<Background>,
     /// "continue"s typed for the user since this agent last ended a turn
     /// properly (or its run began) — the count `AUTO_CONTINUE_MAX` caps.
     pub auto_continues: u32,
@@ -178,6 +179,14 @@ pub struct ProcessEntry {
     /// carried out by `App::sweep_disposed` once the event is handled
     /// (callers of stop and finalize_exit go on using the index).
     pub dispose: bool,
+}
+
+/// Work an agent left running when its turn ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Background {
+    /// Claude's own file about the session, on the agent's machine, which
+    /// says when nothing is left (`agent_hooks::idle_sessions`).
+    pub session_file: Option<String>,
 }
 
 /// A turn that ended on an API error.
@@ -251,7 +260,7 @@ impl ProcessEntry {
             hooked: false,
             stall: None,
             failure: None,
-            background: false,
+            background: None,
             auto_continues: 0,
             throwaway: false,
             dispose: false,

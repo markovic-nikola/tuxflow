@@ -45,4 +45,13 @@ class GlanceTest {
             assertTrue(g.toString(), "private" !in g.toString() && g!!.chip.length <= 7)
         }
     }
+
+    @Test
+    fun a_finished_agent_is_not_said_to_need_the_user() {
+        val done = agent("shop", rang = 50).copy(turn = Turn(Turn.FINISHED))
+        assertEquals(Glance("shop finished", "claude · 1 working", "1 done", "tf-shop"), glance(done, agent("blog", activity = 99)))
+        assertEquals("blog needs you", glance(done, agent("blog", rang = 50))?.title)
+        // Waiting on its own work: it rang, but there is nothing to do.
+        assertNull(glance(agent("shop", rang = 50).copy(turn = Turn(Turn.PAUSED))))
+    }
 }

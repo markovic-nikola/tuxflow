@@ -361,10 +361,17 @@ fn png_square(path: &std::path::Path) {
 fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
     let e = E2e::new("phone-picker");
     let Some(host) = Host::start(&e) else { return };
-    // An agent that answers each line it is sent.
+    // An agent that answers each line it is sent, keeps a session file as
+    // Claude does, and hands a `hook:` line to the installed hook.
     let agent_sh = e.script(
         "agent.sh",
-        "echo 'agent ready'\nwhile IFS= read -r line; do echo \"got: $line\"; done",
+        "mkdir -p ~/.claude/sessions\nme=~/.claude/sessions/$$.json\necho 'agent ready'\n\
+         while IFS= read -r line; do\ncase $line in\n\
+         hook:*) echo '{\"status\":\"shell\"}' > \"$me\"\n\
+         printf '%s' \"${line#hook:}\" | \
+         python3 ~/.cache/tuxflow/claude-plugin/hooks/tuxflow-event.py ;;\n\
+         stopped) echo '{\"status\":\"idle\"}' > \"$me\" ;;\nesac\n\
+         echo \"got: $line\"; done",
     );
     let idle = e.script("idle.sh", "exec sleep 100000");
     let first = remote_project(
@@ -398,7 +405,8 @@ fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
         ),
     );
 
-    let app = e.launch(&[]);
+    let bin = tuxflow_e2e::workspace().join("target/release/tuxflow-host");
+    let app = e.launch_with(&[], &[("TUXFLOW_HOST_BIN", bin.to_str().unwrap())]);
     let mut mcp = app.mcp("pa");
     let _ = app.mcp("pb");
 
@@ -478,6 +486,51 @@ fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
     let peek = phone(&host, &e, &["--peek", &id, "5"]);
     assert!(peek.contains("got: hello from the phone"), "{peek}");
     app.shot("adopted");
+
+    // How its turn ended, by its own hook: on the phone, kept on the host,
+    // and on the desktop, a ring around the row's dot.
+    const SIDEBAR: (u32, u32, u32, u32) = (0, 0, 290, 700);
+    let settled = |what: &str| {
+        wait_for(what, T, || {
+            let before = app.capture();
+            std::thread::sleep(Duration::from_millis(1500));
+            let now = app.capture();
+            (!now.differs(&before, SIDEBAR)).then_some(now)
+        })
+    };
+    let say = |text: &str| {
+        host.ssh(
+            &e,
+            &format!(
+                "printf %s {} | {}",
+                sh_quote(text),
+                phone_command(&["--send", &id, "text"])
+            ),
+        )
+    };
+    let turn = || agent(&agents(&host, &e), "helper").map(|a| a["turn"].clone());
+    let rest = settled("a quiet sidebar");
+    say(
+        r#"hook:{"hook_event_name":"Stop","background_tasks":[{"type":"shell","status":"running","command":"make"}]}"#,
+    );
+    let running = serde_json::json!({"state": "finished", "running": "1 shell still running"});
+    wait_until("the turn on the phone", T, || {
+        turn() == Some(running.clone())
+    });
+    wait_until("the ring on the desktop", T, || {
+        settled("a quiet sidebar again").differs(&rest, SIDEBAR)
+    });
+    app.shot("background-ring");
+    // Stopped from Claude's /tasks: no hook, only its session file says so.
+    say("stopped");
+    let finished = serde_json::json!({"state": "finished"});
+    wait_until("nothing left running on the phone", T, || {
+        turn() == Some(finished.clone())
+    });
+    wait_until("the plain dot again", Duration::from_secs(60), || {
+        !app.capture().differs(&rest, SIDEBAR)
+    });
+    app.shot("ring-gone");
 }
 
 #[test]
@@ -521,12 +574,9 @@ fn files_dropped_on_a_terminal_are_uploaded_to_the_host_or_typed_locally() {
                     .starts_with(".tuxflow-drop-")
             })
             .map(|d| d.path().join(&name))
-            .find(|p| p.is_file())
+            // The name is there before the bytes are.
+            .find(|p| std::fs::read_to_string(p).is_ok_and(|s| s == "dropped bytes\n"))
     });
-    assert_eq!(
-        std::fs::read_to_string(&uploaded).unwrap(),
-        "dropped bytes\n"
-    );
     let host_path = uploaded.to_str().unwrap().to_string();
     wait_until("the host path in the remote terminal", T, || {
         remote.logs("cat").contains(&host_path)

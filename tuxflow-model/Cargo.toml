@@ -18,8 +18,9 @@ dirs = "6"
 # Local calendar dates for the schedule (util/due.rs) — the one place
 # TuxFlow needs the user's time zone; `clock` is what adds `Local`.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# Claude Code's hook reports are JSON (agent_turn.rs), and so are the ops
+# clients send the host binary.
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
-# Ops travel as JSON between clients and the host binary; pinned in a test.
-serde_json = "1"

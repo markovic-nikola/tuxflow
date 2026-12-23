@@ -155,13 +155,9 @@ pub enum McpCommand {
         id: String,
         reply: oneshot::Sender<CommandResult>,
     },
-    /// A Claude Code hook's report on agent `name` (`mcp::agent_hooks`);
-    /// `None` for a hook whose event changes nothing. No reply: the hook
-    /// has already hung up.
-    AgentEvent {
-        name: String,
-        event: Option<crate::mcp::agent_hooks::AgentEvent>,
-    },
+    /// A Claude Code hook's report on an agent. No reply: the hook has
+    /// already hung up.
+    AgentEvent(crate::mcp::agent_hooks::Report),
 }
 
 pub enum CommandResult {

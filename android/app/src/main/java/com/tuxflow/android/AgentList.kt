@@ -38,7 +38,8 @@ data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, 
     /**
      * Projects with their agents: those with an agent waiting on the user
      * first (what the app is usually opened for; the list has no card of
-     * its own for them), then the project whose directory is [first] — the
+     * its own for them), then those with one that finished and has not been
+     * looked at, then the project whose directory is [first] — the
      * one last opened on the phone, so coming back from its terminal does
      * not mean scrolling down to it again — then every other one with an
      * agent running, so the active projects stand together, then the rest.
@@ -52,6 +53,7 @@ data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, 
         .map { (k, v) -> Project(k.first, k.second, v) }
         .sortedWith(
             compareBy<Project> { !it.waiting(now) }
+                .thenBy { !it.finished(now) }
                 .thenBy { it.dir != first }
                 .thenBy { it.running == 0 }
                 .thenBy { it.rank ?: Int.MAX_VALUE }
@@ -74,7 +76,33 @@ data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, 
         }
     }
 
-    fun waiting(): List<Agent> = agents.filter { it.state(now) == AgentState.Waiting }
+    fun waiting(): List<Agent> = agents.filter { it.needsUser(now) }
+
+    fun finished(): List<Agent> = agents.filter { it.finished(now) }
+}
+
+/**
+ * How an agent's last turn ended, by its own hooks (`tuxflow-host agents`):
+ * Claude Code only, on a server whose TuxFlow keeps it. Without one, the
+ * bell and the agent's output are all there is to go by.
+ */
+@Serializable
+data class Turn(
+    /** [FINISHED], [PAUSED], [NEEDS_YOU] or [FAILED]. */
+    val state: String,
+    /** What a finished turn left going: "1 shell still running". */
+    val running: String? = null,
+    /** What it asks, or what stopped it. */
+    val reason: String? = null,
+    /** A dialog holds it up now, whether or not it rang. */
+    val blocked: Boolean = false,
+) {
+    companion object {
+        const val FINISHED = "finished"
+        const val PAUSED = "paused"
+        const val NEEDS_YOU = "needs_you"
+        const val FAILED = "failed"
+    }
 }
 
 @Serializable
@@ -100,12 +128,43 @@ data class Agent(
     val icon: String? = null,
     val resume: Boolean = false,
     val pick: Boolean = false,
+    /** Absent while the user's answer is the last thing that happened, and when not known. */
+    val turn: Turn? = null,
 ) {
+    /** Its bell is unanswered, and not one it rang while waiting on its own work. */
+    val calls: Boolean get() = running && rang > 0 && turn?.state != Turn.PAUSED
+
     fun state(now: Long): AgentState = when {
         !running -> AgentState.Stopped
-        rang > 0 -> AgentState.Waiting
+        turn?.state == Turn.FAILED -> AgentState.Failed
+        turn?.blocked == true -> AgentState.Waiting
+        calls && turn?.state != Turn.FINISHED -> AgentState.Waiting
         now - activity < WORKING_SECS -> AgentState.Working
+        turn?.state == Turn.PAUSED || turn?.running != null -> AgentState.Background
+        calls -> AgentState.Finished
         else -> AgentState.Idle
+    }
+
+    fun needsUser(now: Long): Boolean = when (state(now)) {
+        AgentState.Waiting -> true
+        // Seen or answered elsewhere, it keeps its mark but no longer calls.
+        AgentState.Failed -> calls
+        else -> false
+    }
+
+    /** Done, perhaps with a shell still going, and nobody has looked yet. */
+    fun finished(now: Long): Boolean = calls && when (state(now)) {
+        AgentState.Finished, AgentState.Background -> true
+        else -> false
+    }
+
+    /** How its turn ended, in words; null when that is not known. */
+    val outcome: String? get() = when (turn?.state) {
+        Turn.FINISHED -> listOfNotNull("finished", turn.running).joinToString(", ")
+        Turn.PAUSED -> "waiting on its own work"
+        Turn.NEEDS_YOU -> listOfNotNull("needs you", turn.reason).joinToString(": ")
+        Turn.FAILED -> listOfNotNull("stopped", turn.reason).joinToString(": ")
+        else -> null
     }
 
     companion object {
@@ -114,7 +173,8 @@ data class Agent(
     }
 }
 
-enum class AgentState { Waiting, Working, Idle, Stopped }
+/** [Background]: its turn is over, but something it started still runs. */
+enum class AgentState { Waiting, Failed, Finished, Working, Background, Idle, Stopped }
 
 data class Project(val name: String, val dir: String, val agents: List<Agent>) {
     val running: Int get() = agents.count { it.running }
@@ -123,7 +183,8 @@ data class Project(val name: String, val dir: String, val agents: List<Agent>) {
 
     /** Its directory among the launch lists, as `--icon` takes it. */
     val launchDir: String get() = agents.first().file.substringBefore('/')
-    fun waiting(now: Long): Boolean = agents.any { it.state(now) == AgentState.Waiting }
+    fun waiting(now: Long): Boolean = agents.any { it.needsUser(now) }
+    fun finished(now: Long): Boolean = agents.any { it.finished(now) }
 }
 
 /** Something the server said no to, in words for the user. */

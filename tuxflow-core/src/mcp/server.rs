@@ -172,9 +172,9 @@ async fn answer_preinit_probes(
         if reader.read_line(&mut line).await.ok()? == 0 {
             return None;
         }
-        if let Some((name, event)) = crate::mcp::agent_hooks::parse_event_line(&line) {
-            log::debug!("agent hook from {name}: {event:?}");
-            let _ = commands.send(bridge::McpCommand::AgentEvent { name, event });
+        if let Some(report) = crate::mcp::agent_hooks::parse_event_line(&line) {
+            log::debug!("agent hook: {report:?}");
+            let _ = commands.send(bridge::McpCommand::AgentEvent(report));
             return None;
         }
         let Some(reply) = preinit_refusal(&line) else {

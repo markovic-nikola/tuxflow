@@ -368,7 +368,8 @@ private fun AgentsScreen(model: AppModel) {
                             when {
                                 model.problem != null && list != null -> " · offline · showing the last list"
                                 list == null -> ""
-                                else -> " · ${list.agents.count { it.running }} running · ${list.waiting().size} waiting"
+                                else -> " · ${list.agents.count { it.running }} running · ${list.waiting().size} waiting" +
+                                    list.finished().size.let { if (it > 0) " · $it finished" else "" }
                             },
                         )
                     }
@@ -556,7 +557,8 @@ private fun FollowOpen(scroll: LazyListState, projects: List<Project>, open: Str
 private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, openTint: Color? = null, onClick: () -> Unit) {
     val state = a.state(now)
     // Two lines at most: the agent and its state, then what it is about.
-    val waiting = state == AgentState.Waiting
+    val waiting = a.needsUser(now)
+    val finished = a.finished(now)
     Row(
         // Inset and rounded inside the card, as the desktop's rows are.
         Modifier.padding(horizontal = 6.dp).fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp))
@@ -569,8 +571,10 @@ private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, openTint: C
             StatusDot(state)
             Spacer(Modifier.width(13.dp))
             Column(Modifier.weight(1f)) {
+                val since = if (a.calls) " · ${ago(now - a.rang)}" else ""
                 val detail = when (state) {
-                    AgentState.Waiting -> "needs you · ${ago(now - a.rang)}"
+                    AgentState.Waiting -> (a.outcome ?: "needs you") + since
+                    AgentState.Failed, AgentState.Finished, AgentState.Background -> a.outcome + since
                     AgentState.Working -> "working"
                     AgentState.Idle -> "idle ${ago(now - a.activity)}"
                     AgentState.Stopped -> "stopped"
@@ -580,13 +584,15 @@ private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, openTint: C
                         withStyle(SpanStyle(color = Tf.Text, fontWeight = FontWeight.SemiBold)) { append(a.title) }
                         withStyle(
                             SpanStyle(
-                                color = when (state) {
-                                    AgentState.Waiting -> Tf.Attention
-                                    AgentState.Stopped -> Tf.Dim
+                                color = when {
+                                    state == AgentState.Failed -> Tf.Crashed
+                                    waiting -> Tf.Attention
+                                    finished -> Tf.Idle
+                                    state == AgentState.Stopped -> Tf.Dim
                                     else -> Tf.Secondary
                                 },
                                 fontSize = 12.5.sp,
-                                fontWeight = if (waiting) FontWeight.SemiBold else null,
+                                fontWeight = if (waiting || finished) FontWeight.SemiBold else null,
                             ),
                         ) { append("  ·  $detail") }
                     },
@@ -623,17 +629,29 @@ private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, openTint: C
     }
 }
 
-/** The desktop's status light: amber arc while working, pink while waiting, green idle, hollow stopped. */
+/**
+ * The desktop's status light: amber arc while working, pink while waiting,
+ * red when an error stopped it, green idle, in a still ring while something
+ * it started runs on, hollow stopped. A halo is news: nobody has looked yet.
+ */
 @Composable
 private fun StatusDot(state: AgentState) {
     val spin = rememberInfiniteTransition(label = "spin")
     val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart), label = "angle")
     Canvas(Modifier.size(11.dp).then(if (state == AgentState.Working) Modifier.rotate(angle) else Modifier)) {
         val r = size.minDimension / 2
+        fun halo(color: Color) {
+            drawCircle(color.copy(alpha = 0.22f), radius = r + 3.dp.toPx())
+            drawCircle(color, radius = r)
+        }
         when (state) {
-            AgentState.Waiting -> {
-                drawCircle(Tf.Attention.copy(alpha = 0.22f), radius = r + 3.dp.toPx())
-                drawCircle(Tf.Attention, radius = r)
+            AgentState.Waiting -> halo(Tf.Attention)
+            AgentState.Failed -> halo(Tf.Crashed)
+            AgentState.Finished -> halo(Tf.Idle)
+            AgentState.Background -> {
+                val w = 1.5.dp.toPx()
+                drawCircle(Tf.Idle, radius = r * 0.45f)
+                drawCircle(Tf.Idle, radius = r - w / 2, style = Stroke(w))
             }
             AgentState.Working -> {
                 val w = 2.dp.toPx()

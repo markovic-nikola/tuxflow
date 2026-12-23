@@ -1078,6 +1078,8 @@ enum Event {
     },
     /// The schedule's look at the clock, every [`SCHEDULE_TICK`].
     ScheduleTick,
+    /// Claude sessions, by their files, that have nothing running any more.
+    BackgroundOver(Vec<String>),
     /// A host was asked to keep its own data (`host_store::connect`).
     HostConnected {
         host: String,
@@ -2040,23 +2042,24 @@ impl App {
 
     /// A Claude Code hook's report (`mcp::agent_hooks`). Any report marks
     /// the run as hooked, so its bell stops counting.
-    fn agent_event(
-        &mut self,
-        project: u64,
-        name: &str,
-        event: Option<tuxflow_core::mcp::agent_hooks::AgentEvent>,
-    ) {
-        use tuxflow_core::mcp::agent_hooks::AgentEvent;
-        let Some((pidx, index)) = self.entry_by_name(project, name) else {
+    fn agent_event(&mut self, project: u64, report: tuxflow_core::mcp::agent_hooks::Report) {
+        use tuxflow_core::mcp::agent_hooks::{AgentEvent, Report};
+        let Report {
+            process,
+            event,
+            session_file,
+        } = report;
+        let Some((pidx, index)) = self.entry_by_name(project, &process) else {
             return;
         };
+        let background = processes::Background { session_file };
         self.projects[pidx].entries[index].hooked = true;
         match event {
             Some(AgentEvent::Finished { running }) => {
                 let entry = &mut self.projects[pidx].entries[index];
                 entry.failure = None;
                 entry.auto_continues = 0;
-                entry.background = running.is_some();
+                entry.background = running.is_some().then_some(background);
                 self.mark_waiting(pidx, index, Attention::Finished);
                 let detail = match running {
                     Some(running) => format!("finished, {running}"),
@@ -2069,13 +2072,13 @@ impl App {
                 let entry = &mut self.projects[pidx].entries[index];
                 entry.failure = None;
                 entry.auto_continues = 0;
-                entry.background = true;
+                entry.background = Some(background);
             }
             Some(AgentEvent::NeedsInput { reason }) => {
                 let entry = &mut self.projects[pidx].entries[index];
                 entry.failure = None;
                 entry.auto_continues = 0;
-                entry.background = false;
+                entry.background = None;
                 self.mark_waiting(pidx, index, Attention::NeedsYou);
                 let detail = reason.unwrap_or_else(|| String::from("needs you"));
                 self.notify_agent_idle(pidx, index, &detail);
@@ -2089,7 +2092,7 @@ impl App {
                 let auto_continue = retryable
                     && self.settings.tools.agent_auto_continue
                     && entry.auto_continues < processes::AUTO_CONTINUE_MAX;
-                entry.background = false;
+                entry.background = None;
                 entry.failure = Some(processes::Failure {
                     reason,
                     continue_at: auto_continue
@@ -2101,10 +2104,36 @@ impl App {
                 let entry = &mut self.projects[pidx].entries[index];
                 entry.attention = None;
                 entry.failure = None;
-                entry.background = false;
+                entry.background = None;
             }
             None => {}
         }
+    }
+
+    /// Ask each machine whether the agents shown waiting on background work
+    /// still have any: a task stopped from Claude's `/tasks` fires no hook.
+    fn check_background_work(&self) -> Task<Event> {
+        let mut asked: std::collections::BTreeMap<Option<String>, Vec<String>> = Default::default();
+        for project in &self.projects {
+            for entry in &project.entries {
+                let file = entry
+                    .background
+                    .as_ref()
+                    .and_then(|b| b.session_file.clone());
+                if let Some(file) = file {
+                    let host = project.location.host().map(String::from);
+                    asked.entry(host).or_default().push(file);
+                }
+            }
+        }
+        Task::batch(asked.into_iter().map(|(host, files)| {
+            Task::perform(
+                tokio::task::spawn_blocking(move || {
+                    tuxflow_core::mcp::agent_hooks::idle_sessions(host.as_deref(), &files)
+                }),
+                |over| Event::BackgroundOver(over.unwrap_or_default()),
+            )
+        }))
     }
 
     /// The selected terminal of the active project, on screen in a focused
@@ -2457,7 +2486,7 @@ impl App {
                 // Until this run's hooks speak, its bell is the signal.
                 entry.hooked = false;
                 entry.failure = None;
-                entry.background = false;
+                entry.background = None;
                 entry.auto_continues = 0;
                 let name = entry.config.name.clone();
                 project.ports.clear(&name);
@@ -2884,7 +2913,7 @@ impl App {
         if !connection_loss {
             entry.attention = None;
             entry.failure = None;
-            entry.background = false;
+            entry.background = None;
         }
 
         // The terminal stays — it holds the run's output, which is what the
@@ -6512,10 +6541,24 @@ impl App {
                 }
                 self.remind_due_tasks();
                 let refresh = self.refresh_host_stores();
+                let background = self.check_background_work();
                 Task::batch([
                     refresh,
+                    background,
                     Task::perform(tokio::time::sleep(SCHEDULE_TICK), |_| Event::ScheduleTick),
                 ])
+            }
+            Event::BackgroundOver(files) => {
+                for entry in self.projects.iter_mut().flat_map(|p| &mut p.entries) {
+                    let file = entry
+                        .background
+                        .as_ref()
+                        .and_then(|b| b.session_file.as_ref());
+                    if file.is_some_and(|f| files.contains(f)) {
+                        entry.background = None;
+                    }
+                }
+                Task::none()
             }
             Event::ToggleSidebar => self.set_sidebar(!self.sidebar_visible),
             Event::ToggleFilter => self.toggle_filter(),
@@ -10082,7 +10125,7 @@ impl App {
             Light::Failed
         } else if entry.busy() {
             Light::Working(self.sweep.phase)
-        } else if entry.background {
+        } else if entry.background.is_some() {
             Light::Waiting
         } else {
             Light::Rest
@@ -12060,8 +12103,8 @@ impl App {
             McpCommand::StartProcess { name, reply } => (name, reply, "start"),
             McpCommand::StopProcess { name, reply } => (name, reply, "stop"),
             McpCommand::RestartProcess { name, reply } => (name, reply, "restart"),
-            McpCommand::AgentEvent { name, event } => {
-                self.agent_event(project, &name, event);
+            McpCommand::AgentEvent(report) => {
+                self.agent_event(project, report);
                 return Task::none();
             }
             McpCommand::CopyText { text, reply } => {

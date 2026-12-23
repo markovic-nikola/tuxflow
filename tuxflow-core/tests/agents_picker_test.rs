@@ -772,8 +772,9 @@ fn fake_host(world: &World) {
     std::fs::write(
         &path,
         "#!/bin/sh\n\
-         echo \"$*\" >> \"$HOME/host.args\"\n\
+         [ \"$1\" = agents ] || echo \"$*\" >> \"$HOME/host.args\"\n\
          [ \"$1\" = apply ] && cat > \"$HOME/host.stdin\"\n\
+         [ \"$1\" = agents ] && { cat \"$HOME/host.turns\" 2>/dev/null; exit; }\n\
          echo '{\"exists\":true,\"state\":{\"format\":1,\"generation\":3,\"tasks\":{}}}'\n",
     )
     .unwrap();
@@ -860,4 +861,89 @@ fn a_serve_key_reads_and_changes_tasks_through_tuxflow_host() {
         assert_ne!(out.status.code(), Some(0), "{refused} must be refused");
     }
     assert!(!world.home.path().join("pwned").exists());
+}
+
+/// How an agent's turn ended, from the hook in its pane to the phone's list:
+/// the hook keeps it under the session's name, and --json hands on what
+/// tuxflow-host makes of it, unless it is an earlier run's or a dialog the
+/// agent has printed past.
+#[test]
+fn the_app_hears_how_an_agents_turn_ended() {
+    use tuxflow_model::agent_turn::{Recorded, recorded};
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    fake_host(&world);
+    let home = world.home.path();
+    let installed = Command::new("sh")
+        .arg("-c")
+        .arg(tuxflow_core::mcp::agent_hooks::remote_install_script())
+        .env("HOME", home)
+        .status()
+        .unwrap();
+    assert!(installed.success());
+    std::fs::write(
+        home.join("hook.json"),
+        r#"{"hook_event_name":"Stop","last_assistant_message":"Running the tests.",
+            "background_tasks":[{"type":"shell","status":"running","command":"make test"}]}"#,
+    )
+    .unwrap();
+    let session = "tf-claude-00000001";
+    let hook = format!(
+        "HOME='{home}' TUXFLOW_PROCESS=claude TUXFLOW_MCP_SOCKET=/nowhere \
+         python3 '{home}/.cache/tuxflow/claude-plugin/hooks/tuxflow-event.py' \
+         < '{home}/hook.json'; sleep 60",
+        home = home.display()
+    );
+    let ok = world
+        .tmux()
+        .args(["respawn-pane", "-k", "-t", session, &hook])
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let mut kept: Vec<Recorded> = Vec::new();
+    for _ in 0..100 {
+        kept = recorded(home);
+        if !kept.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let [kept] = &kept[..] else {
+        panic!("the hook kept nothing: {kept:?}");
+    };
+    assert_eq!(kept.session, session);
+    let turn = |at: u64, json: &str| {
+        std::fs::write(
+            home.join("host.turns"),
+            format!("{session}\t{at}\t{json}\n"),
+        )
+        .unwrap();
+        world.agents()["agents"][0]["turn"].clone()
+    };
+    let json = serde_json::to_string(&kept.turn).unwrap();
+    assert_eq!(
+        turn(kept.at, &json),
+        serde_json::json!({"state": "finished", "running": "1 shell still running"})
+    );
+    // From before this session started: a run that is over.
+    assert_eq!(turn(1, &json), serde_json::Value::Null);
+    // A question asked in passing stays; a dialog is gone once it printed.
+    let dialog = r#"{"state":"needs_you","reason":"wants to use Bash","blocked":true}"#;
+    assert_eq!(turn(kept.at, dialog)["blocked"], true);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let printed = world
+        .tmux()
+        .args(["respawn-pane", "-k", "-t", session, "echo on; sleep 60"])
+        .status()
+        .unwrap();
+    assert!(printed.success());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(turn(kept.at, dialog), serde_json::Value::Null);
+    assert_eq!(turn(kept.at, &json)["state"], "finished");
+    // An installed tuxflow-host from before `agents` answers something else.
+    std::fs::write(home.join("host.turns"), "{\"exists\":true}\n").unwrap();
+    assert!(world.agents()["agents"][0].get("turn").is_none());
 }

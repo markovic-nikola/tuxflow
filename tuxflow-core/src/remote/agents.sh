@@ -63,7 +63,7 @@ FORMAT="# tuxflow-launch 1"
 # Activity is the WINDOW's: it moves when the agent prints. session_activity
 # moves only on a client's keys or attach, so an agent working on its own, or
 # one answered by output, read as idle and its bell as never answered.
-FMT='#{session_id}|#{session_name}|#{session_path}|#{session_attached}|#{window_activity}|#{host}|#{pane_title}'
+FMT='#{session_id}|#{session_name}|#{session_path}|#{session_attached}|#{window_activity}|#{session_created}|#{host}|#{pane_title}'
 WORKING_SECS=5 # output within this window = "working", as TuxFlow's own signal
 REFRESH_SECS=15 # list redraw; r redraws at once
 STATE=$HOME/.local/state/tuxflow/agents
@@ -271,9 +271,9 @@ draw() {
     ids=() names=()
     load_titles
     printf '%sTuxFlow%s  %s%s%s\n\n' "$B" "$O" "$D" "$(date +%H:%M)" "$O"
-    local host title cols
+    local created host title cols
     cols=$(tput cols 2>/dev/null) || cols=80
-    while IFS='|' read -r id name path attached activity host title; do
+    while IFS='|' read -r id name path attached activity created host title; do
         [[ $name == tf-* && ${kinds[$name]:-} == agent ]] || continue
         proc=${titles[$name]:-}
         if [[ -z $proc ]]; then
@@ -571,8 +571,8 @@ json_q() {
 
 emit_json() {
     local now f d session title rang sep="" can line n=0 resume pick
-    local id name path attached activity host summary pn pd pi
-    local -A sid=() sact=() satt=() ssum=() pname=() pdir=() picon=() rank=()
+    local id name path attached activity created host summary pn pd pi at
+    local -A sid=() sact=() satt=() ssum=() smade=() turn=() pname=() pdir=() picon=() rank=()
     # Not one fork per agent: the app waits for this on every start, and a
     # fork costs milliseconds on a small server. tmux, two awk passes over
     # the files and nothing else.
@@ -592,10 +592,11 @@ emit_json() {
         # Named only while the file is there to fetch.
         [[ -n $pi && -f $d/icon.png ]] && picon[$d]=$pi
     done < <(project_files "$LAUNCH"/*/project)
-    while IFS='|' read -r id name path attached activity host summary; do
+    while IFS='|' read -r id name path attached activity created host summary; do
         sid[$name]=$id
         sact[$name]=$activity
         satt[$name]=$attached
+        smade[$name]=$created
         # Same reading of the pane title as the picker's list: Claude Code's
         # conversation summary behind a status glyph; an untitled pane
         # reports the hostname and means nothing.
@@ -603,6 +604,16 @@ emit_json() {
         [[ $summary == "$host"* ]] && summary=""
         ssum[$name]=$summary
     done < <(tmux -L "$SOCK" list-sessions -F "$FMT" 2>/dev/null)
+    # How each agent's last turn ended, as its own hooks left it here
+    # (tuxflow_model::agent_turn has the rules). Not an earlier run's, and a
+    # dialog ("blocked") is answered once the agent has printed since, which
+    # is how rang_at judges a bell.
+    while IFS=$'\t' read -r name at line; do
+        [[ -n ${sact[$name]:-} && $at =~ ^[0-9]+$ && $line == "{"* ]] || continue
+        ((at >= smade[$name])) || continue
+        [[ $line == *'"blocked":true}' ]] && ((sact[$name] > at + 2)) && continue
+        turn[$name]=$line
+    done < <([[ -x $HOST_BIN ]] && "$HOST_BIN" agents 2>/dev/null)
     printf -v can '"%s",' "${APP_CAN[@]}"
     [[ -x $HOST_BIN ]] && can+='"tasks",'
     printf '{"protocol":%d,"can":[%s],"now":%d,"agents":[' "$APP_PROTOCOL" "${can%,}" "$now"
@@ -622,6 +633,7 @@ emit_json() {
             json_q "${sid[$session]}"
             printf ',"running":true,"id":%s,"activity":%d,"attached":%d' "$REPLY" "${sact[$session]}" "${satt[$session]}"
             json_q "${ssum[$session]}"; printf ',"summary":%s' "$REPLY"
+            [[ -n ${turn[$session]:-} ]] && printf ',"turn":%s' "${turn[$session]}"
         else
             printf ',"running":false'
         fi
@@ -780,9 +792,9 @@ app_start() {
 # words: what an alert is, and what --watch compares between ticks. Asking
 # rang_at also clears what was answered, as --json's reading of it does.
 due_alerts() {
-    local delay=$1 now id name path attached activity host summary at
+    local delay=$1 now id name path attached activity created host summary at
     now=$(date +%s)
-    while IFS='|' read -r id name path attached activity host summary; do
+    while IFS='|' read -r id name path attached activity created host summary; do
         [[ -e $RANG/$name ]] || continue
         at=$(rang_at "$name" "$activity")
         [[ -n $at ]] && ((now - at >= delay)) && printf '%s:%s ' "$name" "$at"

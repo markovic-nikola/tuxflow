@@ -13,9 +13,12 @@
 //! tuxflow-host import                the first state on stdin; prints it
 //! tuxflow-host restore <file>        put a copy back (by hand: a backup from
 //!                                    backups/ beside the file); prints it
+//! tuxflow-host agents                each agent's turn as its hooks left it, a
+//!                                    line per tmux session, tab-separated:
+//!                                    session, epoch seconds, the turn as JSON
 //! ```
 //!
-//! Every answer is one line of JSON on stdout; a refusal is a message on
+//! Every other answer is one line of JSON on stdout; a refusal is a message on
 //! stderr and exit status 1. The rules are `tuxflow_model::host`'s: this
 //! file only reads arguments and moves JSON. The CLI and its JSON may only
 //! GROW — the desktop never installs an older copy over a newer one, so an
@@ -24,6 +27,7 @@
 use std::io::Read;
 use std::process::ExitCode;
 
+use tuxflow_model::agent_turn;
 use tuxflow_model::host::{self, ApplyRequest, HostState, Version};
 
 fn main() -> ExitCode {
@@ -100,12 +104,21 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
             [from] => json(&host::restore(&dir, std::path::Path::new(from))?),
             _ => Err(USAGE.into()),
         },
+        "agents" if flags.is_empty() => {
+            let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+            let mut lines = Vec::new();
+            for r in agent_turn::recorded(std::path::Path::new(&home)) {
+                let turn = json(&r.turn)?.unwrap_or_default();
+                lines.push(format!("{}\t{}\t{turn}", r.session, r.at));
+            }
+            Ok((!lines.is_empty()).then(|| lines.join("\n")))
+        }
         _ => Err(USAGE.into()),
     }
 }
 
 const USAGE: &str = "usage: tuxflow-host version | get [--since <gen>] [--prompts] \
-                     | apply [--tasks-only] | import | restore <file>";
+                     | apply [--tasks-only] | import | restore <file> | agents";
 
 fn stdin_json<T: serde::de::DeserializeOwned>() -> Result<T, String> {
     let mut text = String::new();

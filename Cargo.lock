@@ -5060,7 +5060,7 @@ dependencies = [
 
 [[package]]
 name = "tuxflow"
-version = "0.2.68"
+version = "0.2.69"
 dependencies = [
  "alacritty_terminal",
  "arboard",
@@ -5107,7 +5107,7 @@ dependencies = [
 
 [[package]]
 name = "tuxflow-e2e"
-version = "0.2.68"
+version = "0.2.69"
 dependencies = [
  "png 0.18.1",
  "serde_json",
@@ -5117,7 +5117,7 @@ dependencies = [
 
 [[package]]
 name = "tuxflow-host"
-version = "0.2.68"
+version = "0.2.69"
 dependencies = [
  "serde",
  "serde_json",
@@ -5127,7 +5127,7 @@ dependencies = [
 
 [[package]]
 name = "tuxflow-model"
-version = "0.2.68"
+version = "0.2.69"
 dependencies = [
  "chrono",
  "dirs",

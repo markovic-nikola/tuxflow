@@ -16,6 +16,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.IBinder
+import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -31,8 +32,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
@@ -121,7 +124,7 @@ internal class AlertGate {
  */
 class AlertService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var remote: Remote? = null
+    @Volatile private var remote: Remote? = null
     /** Session name -> the bell it was notified for, and what its screen showed then. */
     private val notified = ConcurrentHashMap<String, Long>()
     private val peeks = ConcurrentHashMap<String, String>()
@@ -164,6 +167,7 @@ class AlertService : Service() {
             }
         }.also { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(it) }
         scope.launch { listen() }
+        if (Build.VERSION.SDK_INT >= 36) scope.launch { glance() }
         scope.launch { for (a in left) if (notified[a.session] == a.rang) announce(a, silent = true) }
     }
 
@@ -181,6 +185,7 @@ class AlertService : Service() {
         netCallback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
         scope.cancel()
         gate.clear()
+        NotificationManagerCompat.from(this).cancel(GLANCE_ID)
         remote?.disconnect()
         status.value = AlertStatus.Off
         super.onDestroy()
@@ -222,6 +227,8 @@ class AlertService : Service() {
                 }
             }
             val why = if (quiet) "The connection went quiet" else failure?.message ?: "The connection closed"
+            // Not left for others to use: a call on it would open it again.
+            remote = null
             r.disconnect()
             status.value = AlertStatus.Retrying(why, backoff)
             show(watching("Reconnecting to ${server.label}…"))
@@ -233,6 +240,7 @@ class AlertService : Service() {
 
     private fun onList(list: AgentList, delaySecs: Int, server: Server) {
         lastList = list
+        if (Build.VERSION.SDK_INT >= 36 && !onScreen.value) showGlance(Glance.of(list, delaySecs))
         val due = list.agents.filter { it.running && it.rang > 0 && list.now - it.rang >= delaySecs }
         val nm = NotificationManagerCompat.from(this)
         for (a in due) {
@@ -251,6 +259,67 @@ class AlertService : Service() {
         status.value = AlertStatus.Listening(running)
         show(watching("Watching $running agent${if (running == 1) "" else "s"} on ${server.label}"))
     }
+
+    /**
+     * The Live Update, while the app is off screen. `--watch` prints a line
+     * a minute when no bell changes, so while something is shown the list is
+     * read more often, or "working" would outlive the work.
+     */
+    @RequiresApi(36)
+    private suspend fun glance(): Nothing = onScreen.collectLatest { on ->
+        showGlance(null)
+        if (on) return@collectLatest
+        while (true) {
+            val list = try {
+                withContext(Dispatchers.IO) { remote?.agents() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null // reconnecting; the watch line that follows shows it again
+            }
+            showGlance(list?.let { Glance.of(it, AlertSettings.load(this).delaySecs) })
+            do delay(GLANCE_MS) while (glanced == null)
+        }
+    }
+
+    @Volatile private var glanced: Glance? = null
+
+    @RequiresApi(36)
+    private fun showGlance(g: Glance?) {
+        val nm = NotificationManagerCompat.from(this)
+        if (g == null || !canNotify(this) || !nm.canPostPromotedNotifications()) {
+            if (glanced != null) nm.cancel(GLANCE_ID)
+            glanced = null
+            return
+        }
+        if (g == glanced) return
+        glanced = g
+        nm.notify(
+            GLANCE_ID,
+            NotificationCompat.Builder(this, GLANCE)
+                .setSmallIcon(R.drawable.ic_glance)
+                .setColor(Tf.Ground.toArgb())
+                .setContentTitle(g.title)
+                .setContentText(g.text)
+                .setShortCriticalText(g.chip)
+                .setRequestPromotedOngoing(true)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setContentIntent(openApp(GLANCE_ID, g.session))
+                .build(),
+        )
+    }
+
+    /** Opens the app, at the terminal of [session] if given. */
+    private fun openApp(request: Int, session: String?): PendingIntent = PendingIntent.getActivity(
+        this,
+        request,
+        Intent(this, MainActivity::class.java)
+            .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .apply { if (session != null) putExtra(EXTRA_SESSION, session) },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     /** Posts [a]'s alert, then again with what it is asking, so a reply from the alert is not a blind one. */
     private fun announce(a: Agent, silent: Boolean) {
@@ -312,16 +381,7 @@ class AlertService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(silent)
             .setAutoCancel(true)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    this,
-                    a.session.hashCode(),
-                    Intent(this, MainActivity::class.java)
-                        .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        .putExtra(EXTRA_SESSION, a.session),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
+            .setContentIntent(openApp(a.session.hashCode(), a.session))
             .build()
     }
 
@@ -397,14 +457,7 @@ class AlertService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    this,
-                    0,
-                    Intent(this, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                    PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
+            .setContentIntent(openApp(0, null))
             .build()
 
     private fun show(n: Notification) {
@@ -416,6 +469,9 @@ class AlertService : Service() {
         private const val WATCHING = "watching"
         private const val ALERT_ID = 1
         private const val WATCHING_ID = 2
+        private const val GLANCE = "glance"
+        private const val GLANCE_ID = 3
+        private const val GLANCE_MS = 15_000L
         private const val SILENT_MS = 150_000L // the picker's WATCH_BEAT is 60 s
         private const val MAX_BACKOFF = 60
         private const val ACTION_RESTART = "restart"
@@ -446,16 +502,21 @@ class AlertService : Service() {
         }
 
         private val gate = AlertGate()
+        private val onScreen = MutableStateFlow(false)
 
         /** Agents still waiting when the app went off screen, for the listener to post. */
         private val left = Channel<Agent>(Channel.UNLIMITED)
 
         /** The app came on screen: no alerts until [appHidden]. */
-        fun appShown() = gate.shown()
+        fun appShown() {
+            gate.shown()
+            onScreen.value = true
+        }
 
         /** The app went off screen, with the terminal of session [open] in it, if any. */
         fun appHidden(open: String?) {
             for (a in gate.hidden(open)) left.trySend(a)
+            onScreen.value = false
         }
 
         /** An agent answered in the app: its alert has no business staying up. */
@@ -495,6 +556,15 @@ class AlertService : Service() {
             nm.createNotificationChannel(
                 NotificationChannel(ALERTS, "Agents that need you", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "An agent's bell went unanswered"
+                },
+            )
+            // Live Updates are refused in a channel of the lowest importance.
+            nm.createNotificationChannel(
+                NotificationChannel(GLANCE, "Agents at work", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "How many agents work or wait, while the app is not on screen"
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
                 },
             )
             nm.createNotificationChannel(

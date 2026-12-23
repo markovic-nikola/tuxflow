@@ -82,10 +82,11 @@ abstract class TuxFlowIcon : DefaultTask() {
         // Notifications draw the icon as a mask in a 24 dp slot: the Tux unshrunk
         // (no launcher safe zone), its ink centred on the canvas.
         val dy = size / 2 - TUX_CENTRE_Y * size
-        File(out, "drawable/ic_notification.xml").writeText(
-            vector("""<group android:translateY="$dy">$tux</group>""")
-                .replace("""android:width="108dp" android:height="108dp"""", """android:width="24dp" android:height="24dp""""),
-        )
+        val notification = vector("""<group android:translateY="$dy">$tux</group>""")
+            .replace("""android:width="108dp" android:height="108dp"""", """android:width="24dp" android:height="24dp"""")
+        File(out, "drawable/ic_notification.xml").writeText(notification)
+        // Xiaomi's island draws the icon in its own colours, on black.
+        File(out, "drawable/ic_glance.xml").writeText(notification.replace(ink, "#ffffff"))
         File(out, "values/ic_launcher_colors.xml").writeText(
             """<?xml version="1.0" encoding="utf-8"?>
 <resources><color name="ic_launcher_background">$gold</color></resources>

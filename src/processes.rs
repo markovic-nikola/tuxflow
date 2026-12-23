@@ -163,8 +163,9 @@ pub struct ProcessEntry {
     pub failure: Option<Failure>,
     /// The agent's last turn ended with work of its own still running in
     /// the background (a shell, a monitor, subagents), as its `Stop` hook
-    /// reported. Claude starts a turn when such a task ends, so the next
-    /// prompt or turn end always corrects it.
+    /// reported. Claude starts a turn when such a task ends by itself, and
+    /// that turn's hooks correct it. Nothing else does, so what never ends
+    /// must not be counted (`agent_hooks::running_tasks`).
     pub background: bool,
     /// "continue"s typed for the user since this agent last ended a turn
     /// properly (or its run began) — the count `AUTO_CONTINUE_MAX` caps.

@@ -76,7 +76,10 @@ if path and process:
         keep["last_assistant_message"] = last[-TAIL:]
     tasks = hook.get("background_tasks")
     if isinstance(tasks, list):
-        keep["background_tasks"] = [{k: t[k] for k in ("type", "status") if k in t} for t in tasks if isinstance(t, dict)]
+        keep["background_tasks"] = [
+            {**{k: t[k] for k in ("type", "status") if k in t}, "runs_command": bool(t.get("command"))}
+            for t in tasks if isinstance(t, dict)
+        ]
     line = json.dumps({"jsonrpc": "2.0", "method": "tuxflow/agent_event", "params": {"process": process, "hook": keep}})
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(2)
@@ -211,8 +214,14 @@ pub fn parse_event_line(line: &str) -> Option<(String, Option<AgentEvent>)> {
 /// they do. A `shell` is left out on purpose: a dev server or a `tail -f`
 /// started in the background never ends, and counting it would hold back
 /// "finished" for the rest of the session — it is named in the banner
-/// instead ([`left_running`]). A `monitor` exists to wake the agent.
+/// instead ([`left_running`]). A `monitor` exists to wake the agent, when
+/// it runs a command ([`running_tasks`]).
 const WAKING_TASKS: &[&str] = &["subagent", "workflow", "teammate", "monitor"];
+
+/// The other types that are work of the agent's own, named in the banner.
+/// A type in neither list is not counted: what Claude keeps open for a
+/// whole session would otherwise leave the row's ring on for good.
+const BESIDE_TASKS: &[&str] = &["shell", "cloud session", "mcp task"];
 
 /// Statuses of a task that will not wake anyone any more, should Claude
 /// ever list one — an unknown status counts as still running.
@@ -255,6 +264,12 @@ fn left_running(hook: &serde_json::Value) -> Option<String> {
 }
 
 /// The types of the background tasks still in flight at a `Stop`.
+///
+/// Subscriptions are not among them. Watching an artifact for comments is
+/// listed as a running `monitor` too (seen in 2.1.347 and 2.1.355), and it
+/// lasts for hours with nothing being done: agents that had published one
+/// never "finished" and wore the ring until their next prompt. What tells
+/// it from a monitor the agent waits on is that it runs no `command`.
 fn running_tasks(hook: &serde_json::Value) -> Vec<String> {
     let field = |task: &serde_json::Value, k: &str| {
         task.get(k).and_then(|v| v.as_str()).map(str::to_lowercase)
@@ -264,7 +279,14 @@ fn running_tasks(hook: &serde_json::Value) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter(|task| field(task, "status").is_none_or(|s| !ENDED_STATUSES.contains(&s.as_str())))
-        .map(|task| field(task, "type").unwrap_or_default())
+        .filter_map(|task| {
+            let ty = field(task, "type")?;
+            let counts = match ty.as_str() {
+                "monitor" => task.get("runs_command").and_then(|v| v.as_bool()) == Some(true),
+                ty => WAKING_TASKS.contains(&ty) || BESIDE_TASKS.contains(&ty),
+            };
+            counts.then_some(ty)
+        })
         .collect()
 }
 
@@ -659,7 +681,13 @@ mod tests {
             })))
             .map(|(_, e)| e)
         };
-        let task = |ty: &str, status: &str| serde_json::json!({"type": ty, "status": status});
+        let task = |ty: &str, status: &str| {
+            serde_json::json!({
+                "type": ty,
+                "status": status,
+                "runs_command": matches!(ty, "shell" | "monitor"),
+            })
+        };
         let done = "Launched three reviewers; I'll report when they are back.";
         for ty in WAKING_TASKS {
             assert_eq!(
@@ -694,13 +722,27 @@ mod tests {
         assert_eq!(
             stop(
                 done,
-                serde_json::json!([task("shell", "running"), task("new kind", "running")])
+                serde_json::json!([task("shell", "running"), task("mcp task", "running")])
             ),
             beside("2 background tasks still running")
         );
         assert_eq!(
             stop(done, serde_json::json!([task("subagent", "completed")])),
             finished
+        );
+        // An artifact's comment watch, and whatever else Claude may list one
+        // day: open for the whole session, so it neither holds "finished"
+        // back nor counts as left running.
+        let watch =
+            serde_json::json!({"type": "monitor", "status": "running", "runs_command": false});
+        assert_eq!(stop(done, serde_json::json!([watch])), finished);
+        assert_eq!(
+            stop(done, serde_json::json!([task("new kind", "running")])),
+            finished
+        );
+        assert_eq!(
+            stop(done, serde_json::json!([watch, task("shell", "running")])),
+            beside("1 shell still running")
         );
         // A question is waiting on the user whatever else is running.
         assert_eq!(
@@ -714,7 +756,8 @@ mod tests {
         );
     }
 
-    /// The script cuts each task to the two fields the rule reads.
+    /// The script cuts each task to what the rule reads: of a command, only
+    /// that there is one.
     #[test]
     fn the_hook_script_forwards_background_tasks() {
         if std::process::Command::new("python3")
@@ -741,7 +784,10 @@ mod tests {
             "hook_event_name": "Stop",
             "last_assistant_message": "Launched.",
             "background_tasks": [
-                {"id": "t1", "type": "subagent", "status": "running", "description": "review"}
+                {"id": "t1", "type": "monitor", "status": "running",
+                 "description": "review", "command": "tail -f secret.log"},
+                {"id": "t2", "type": "monitor", "status": "running",
+                 "description": "live updates for artifact"}
             ],
         });
         std::io::Write::write_all(
@@ -754,7 +800,11 @@ mod tests {
         std::io::Read::read_to_string(&mut conn, &mut sent).unwrap();
         child.wait().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(!sent.contains("review"), "{sent}");
+        for private in ["review", "secret", "artifact"] {
+            assert!(!sent.contains(private), "{sent}");
+        }
+        assert_eq!(sent.matches("\"runs_command\": true").count(), 1, "{sent}");
+        assert_eq!(sent.matches("\"runs_command\": false").count(), 1, "{sent}");
         assert_eq!(
             parse_event_line(sent.trim()),
             Some((String::from("claude"), Some(AgentEvent::Paused)))

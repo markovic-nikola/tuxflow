@@ -351,13 +351,18 @@ fn background_ring(artifacts: &str, renderer: &[(&str, &str)]) {
     for (task, name) in [("monitor", "monitor-ring"), ("shell", "shell-ring")] {
         hook(&format!(
             "{{\"hook_event_name\":\"Stop\",\"background_tasks\":\
-             [{{\"type\":\"{task}\",\"status\":\"running\"}}]}}"
+             [{{\"type\":\"{task}\",\"status\":\"running\",\"runs_command\":true}}]}}"
         ));
         wait_until(&format!("the ring for a {task}"), T, || {
             app.capture().differs(&rest, SIDEBAR)
         });
         app.shot(name);
-        hook("{\"hook_event_name\":\"UserPromptSubmit\"}");
+        // The task is over; a comment watch on an artifact, which Claude
+        // lists as a running monitor for hours, does not keep the ring.
+        hook(
+            "{\"hook_event_name\":\"Stop\",\"background_tasks\":\
+             [{\"type\":\"monitor\",\"status\":\"running\",\"runs_command\":false}]}",
+        );
         wait_until("the plain dot again", T, || {
             !app.capture().differs(&rest, SIDEBAR)
         });

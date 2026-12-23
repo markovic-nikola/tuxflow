@@ -36,6 +36,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        AlertService.appShown()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // A rotation stops and starts it too, with the user still here.
+        if (!isChangingConfigurations) AlertService.appHidden((model.screen as? Screen.Terminal)?.agent?.session)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         fromAlert(intent)

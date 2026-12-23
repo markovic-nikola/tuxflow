@@ -66,6 +66,46 @@ sealed interface AlertStatus {
 }
 
 /**
+ * Which bells may alert now. None while the app is on screen: they are held,
+ * and what still waits when the user leaves is handed back, but for the agent
+ * whose terminal was open ([hidden]).
+ */
+internal class AlertGate {
+    private var onScreen = false
+    private val held = LinkedHashMap<String, Agent>()
+
+    /** Whether to alert for [a] now; held otherwise. */
+    @Synchronized
+    fun rang(a: Agent): Boolean {
+        if (onScreen) held[a.session] = a else held.remove(a.session)
+        return !onScreen
+    }
+
+    /** Answered, or opened in the app. */
+    @Synchronized
+    fun forget(session: String) {
+        held.remove(session)
+    }
+
+    @Synchronized
+    fun shown() {
+        onScreen = true
+    }
+
+    @Synchronized
+    fun hidden(open: String?): List<Agent> {
+        onScreen = false
+        return held.values.filter { it.session != open }.also { held.clear() }
+    }
+
+    /** The listener ended: nobody is left to alert for these. */
+    @Synchronized
+    fun clear() {
+        held.clear()
+    }
+}
+
+/**
  * Listens for agents that need the user, while alerts are on: one SSH
  * connection of its own running `tuxflow-agents --watch`, which prints the
  * agent list whenever the set of bells unanswered for the delay changes, and
@@ -75,6 +115,9 @@ sealed interface AlertStatus {
  * in a silent channel. The connection is reopened after any drop, at once
  * when the phone gets a network back, and called dead when the picker's
  * minute heartbeat has not arrived for [SILENT_MS].
+ *
+ * Nothing alerts while the app is on screen ([AlertGate]); an agent still
+ * waiting when the user leaves gets its alert then, without a sound.
  */
 class AlertService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -121,6 +164,7 @@ class AlertService : Service() {
             }
         }.also { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(it) }
         scope.launch { listen() }
+        scope.launch { for (a in left) if (notified[a.session] == a.rang) announce(a, silent = true) }
     }
 
     /**
@@ -136,6 +180,7 @@ class AlertService : Service() {
     override fun onDestroy() {
         netCallback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
         scope.cancel()
+        gate.clear()
         remote?.disconnect()
         status.value = AlertStatus.Off
         super.onDestroy()
@@ -159,7 +204,7 @@ class AlertService : Service() {
                 try {
                     r.watch(settings.delaySecs) { list ->
                         backoff = 2
-                        onList(list, settings.delaySecs, server, r)
+                        onList(list, settings.delaySecs, server)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -186,7 +231,7 @@ class AlertService : Service() {
         }
     }
 
-    private fun onList(list: AgentList, delaySecs: Int, server: Server, r: Remote) {
+    private fun onList(list: AgentList, delaySecs: Int, server: Server) {
         lastList = list
         val due = list.agents.filter { it.running && it.rang > 0 && list.now - it.rang >= delaySecs }
         val nm = NotificationManagerCompat.from(this)
@@ -194,31 +239,38 @@ class AlertService : Service() {
             if (notified[a.session] == a.rang) continue
             notified[a.session] = a.rang
             peeks.remove(a.session)
-            if (!canNotify(this)) continue
-            nm.notify(a.session, ALERT_ID, alert(a))
-            // Then what it is asking, so a reply from the alert is not a blind one.
-            val id = a.id?.takeIf { list.has("peek") } ?: continue
-            scope.launch(Dispatchers.IO) {
-                val lines = try {
-                    r.peek(id, PEEK_LINES)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    return@launch
-                }
-                if (notified[a.session] != a.rang || lines.isBlank()) return@launch
-                peeks[a.session] = lines
-                nm.notify(a.session, ALERT_ID, alert(a))
-            }
+            if (gate.rang(a)) announce(a, silent = false)
         }
         for (session in notified.keys - due.map { it.session }.toSet()) {
             notified.remove(session)
             peeks.remove(session)
+            gate.forget(session)
             nm.cancel(session, ALERT_ID)
         }
         val running = list.agents.count { it.running }
         status.value = AlertStatus.Listening(running)
         show(watching("Watching $running agent${if (running == 1) "" else "s"} on ${server.label}"))
+    }
+
+    /** Posts [a]'s alert, then again with what it is asking, so a reply from the alert is not a blind one. */
+    private fun announce(a: Agent, silent: Boolean) {
+        if (!canNotify(this)) return
+        val nm = NotificationManagerCompat.from(this)
+        nm.notify(a.session, ALERT_ID, alert(a, silent = silent))
+        val r = remote ?: return
+        val id = a.id?.takeIf { lastList?.has("peek") == true } ?: return
+        scope.launch(Dispatchers.IO) {
+            val lines = try {
+                r.peek(id, PEEK_LINES)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (notified[a.session] != a.rang || lines.isBlank()) return@launch
+            peeks[a.session] = lines
+            nm.notify(a.session, ALERT_ID, alert(a, silent = silent))
+        }
     }
 
     /**
@@ -228,7 +280,7 @@ class AlertService : Service() {
      * allows three actions), and Reply, which takes typing and suggests
      * the user's own saved replies (none built in).
      */
-    private fun alert(a: Agent, problem: String? = null): Notification {
+    private fun alert(a: Agent, problem: String? = null, silent: Boolean = false): Notification {
         val lines = peeks[a.session]
         val text = problem ?: a.summary.ifEmpty { "Needs you" }
         val choices = SavedReplies.load(this).distinct().toTypedArray<CharSequence>()
@@ -258,6 +310,7 @@ class AlertService : Service() {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOnlyAlertOnce(true)
+            .setSilent(silent)
             .setAutoCancel(true)
             .setContentIntent(
                 PendingIntent.getActivity(
@@ -392,8 +445,22 @@ class AlertService : Service() {
             }
         }
 
+        private val gate = AlertGate()
+
+        /** Agents still waiting when the app went off screen, for the listener to post. */
+        private val left = Channel<Agent>(Channel.UNLIMITED)
+
+        /** The app came on screen: no alerts until [appHidden]. */
+        fun appShown() = gate.shown()
+
+        /** The app went off screen, with the terminal of session [open] in it, if any. */
+        fun appHidden(open: String?) {
+            for (a in gate.hidden(open)) left.trySend(a)
+        }
+
         /** An agent answered in the app: its alert has no business staying up. */
         fun dismiss(context: Context, session: String) {
+            gate.forget(session)
             NotificationManagerCompat.from(context).cancel(session, ALERT_ID)
         }
 

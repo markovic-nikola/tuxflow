@@ -408,8 +408,8 @@ private fun AlertsPage(model: AppModel) {
         item {
             Text(
                 "Your phone keeps one connection to your server, with the same key, and buzzes when an agent has rung and nobody " +
-                    "answered it, at your desk or here. No other service is involved. Alerts run while the app is open or in your recent " +
-                    "apps; swiping it away ends them, and the connection, until you open it again.",
+                    "answered it, at your desk or here. No other service is involved. It stays quiet while you have the app on " +
+                    "screen. Alerts run while the app is in your recent apps; swiping it away ends them, and the connection, until you open it again.",
                 color = Tf.Secondary,
                 fontSize = 13.sp,
             )

@@ -933,7 +933,8 @@ enum UpdateBadge {
 }
 
 /// The update card's stages — GTK's `update_dialog` as one overlay card:
-/// notes + install, the blocking download/install, then the restart offer.
+/// notes + install, the blocking download/install (which ends in the
+/// restart), and the restart offer for an update installed behind our back.
 #[derive(Clone)]
 enum UpdateCard {
     /// Release notes with Later / View release / Install and restart —
@@ -943,8 +944,8 @@ enum UpdateCard {
     /// Download + `pkexec apt-get install` running on a worker. No
     /// buttons: nothing here can be cancelled from our side.
     Installing,
-    /// The new version is on disk (our install, or the system's software
-    /// manager): Later / Restart now.
+    /// The new version is on disk without our asking (the system's software
+    /// manager), or our own restart failed: Later / Restart now.
     Installed,
 }
 
@@ -7631,11 +7632,11 @@ impl App {
             }
             Event::UpdateInstalled(result) => match result {
                 Ok(()) => {
-                    // Also what the chip means from now on, should the user
-                    // pick Later: the download already happened.
+                    // What the chip means from now on, should the restart
+                    // fail: the download already happened.
                     self.update_badge = UpdateBadge::RestartRequired;
-                    self.update_card = Some(UpdateCard::Installed);
-                    Task::none()
+                    // "Install and restart" was the click; no second one.
+                    self.update(Event::UpdateRestart)
                 }
                 Err(msg) => {
                     self.update_card = None;
@@ -9378,7 +9379,10 @@ impl App {
             }
             UpdateCard::Installing => (
                 "Installing update".into(),
-                text("Downloading\u{2026}").size(12).color(pal().text_secondary).into(),
+                text("TuxFlow restarts when it is done. Remote processes keep running.")
+                    .size(12)
+                    .color(pal().text_secondary)
+                    .into(),
                 row![].into(),
             ),
             UpdateCard::Installed => (

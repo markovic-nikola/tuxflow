@@ -3858,6 +3858,7 @@ impl App {
         self.schedule_ui = None;
         // Selected first: switching projects focuses the selected row.
         self.projects[pidx].selected = index;
+        self.ensure_expanded(pidx);
         let git = self.activate_project(pidx);
         let label = self.projects[pidx].entries[index].label().to_string();
         let project = self.projects[pidx].id;
@@ -8579,6 +8580,7 @@ impl App {
                 let toast = match handed {
                     Some((command, title)) => {
                         self.projects[pidx].entries[index].command_override = Some(command);
+                        self.ensure_expanded(pidx);
                         let label = self.projects[pidx].entries[index].label().to_string();
                         self.show_toast(Toast::task(&format!("Task handed to {label}"), title))
                     }
@@ -11772,7 +11774,15 @@ impl App {
     /// moment the filter closed. Acting on a row is the user opening the
     /// project: make it stick.
     fn keep_filtered_open(&mut self, pidx: usize) {
-        if self.sidebar_filter().is_some() && !self.projects[pidx].expanded {
+        if self.sidebar_filter().is_some() {
+            self.ensure_expanded(pidx);
+        }
+    }
+
+    /// Open a project's card if it is closed: a filtered row acted on, or
+    /// a task handed to an agent, whose row would otherwise stay hidden.
+    fn ensure_expanded(&mut self, pidx: usize) {
+        if !self.projects[pidx].expanded {
             self.set_expanded(pidx, true);
         }
     }

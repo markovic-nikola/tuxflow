@@ -286,6 +286,97 @@ fn composer_delivers_a_bracketed_paste_then_enter() {
     app.shot("sent");
 }
 
+/// A task started from the schedule opens its project's card: the agent it
+/// went to is what the user looks for next, and a closed card hides it.
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn a_task_handed_to_an_agent_opens_its_project() {
+    const PANE: (u32, u32, u32, u32) = (300, 0, 900, 770);
+    // The agenda's one row, and "Start with task" on its card.
+    const TASK: (i16, i16) = (740, 146);
+    const START: (i16, i16) = (896, 600);
+    const SECOND: (i16, i16) = (740, 180);
+    const ADD_AGENT: (i16, i16) = (896, 600);
+    let e = E2e::new("task-opens-project");
+    let r = e.root.display();
+    // Named claude, so the task goes on its command line.
+    let agent = e.script(
+        "claude",
+        &format!("printf '%s\\n' \"$@\" > {r}/claude.args\necho 'agent ready'\nexec sleep 600"),
+    );
+    let front = e.project(
+        "front",
+        "[project]\nname = \"front\"\n\n[[process]]\nname = \"p\"\ncommand = \"sleep 600\"\n",
+    );
+    let back = e.project(
+        "back",
+        &format!(
+            "[project]\nname = \"back\"\n\n[[process]]\nname = \"helper\"\n\
+             command = \"{}\"\ncategory = \"agent\"\n",
+            agent.display()
+        ),
+    );
+    let (front, back) = (front.display(), back.display());
+    let projects = e.config.join("tuxflow/projects.toml");
+    tuxflow_e2e::write(
+        &projects,
+        &format!(
+            "directories = [\"{front}\", \"{back}\"]\n\n\
+             [expanded]\n\"{front}\" = false\n\"{back}\" = false\n"
+        ),
+    );
+    tuxflow_e2e::write(
+        &e.config.join("tuxflow/schedule.toml"),
+        &format!(
+            "[tasks.seeded]\nproject = \"{back}\"\ntitle = \"Renew the cert\"\n\
+             date = \"2030-01-15\"\n\n\
+             [tasks.second]\nproject = \"{front}\"\ntitle = \"Order paper\"\n\
+             date = \"2030-02-15\"\n"
+        ),
+    );
+    let app = e.launch(&[]);
+    let mut mcp = app.mcp("back");
+    app.open_project("front");
+    app.until_changed(PANE, "the schedule", || app.chord("Ctrl+Shift+D"));
+    app.shot("schedule");
+    app.until_changed(PANE, "the task's card", || app.click(TASK.0, TASK.1));
+    app.shot("task-card");
+    app.click(START.0, START.1);
+    wait_status(&mut mcp, "helper", "Running");
+    wait_until("the task on the agent's command line", T, || {
+        e.read("claude.args").contains("Renew the cert")
+    });
+    app.shot("started");
+    assert!(app.title().starts_with("TuxFlow - back"), "{}", app.title());
+    let saved = std::fs::read_to_string(&projects).unwrap();
+    assert!(saved.contains(&format!("\"{back}\" = true")), "{saved}");
+    assert!(saved.contains(&format!("\"{front}\" = false")), "{saved}");
+
+    // A project without an agent: the form adds one and starts it on the
+    // task, and its card opens the same way.
+    let mut mcp = app.mcp("front");
+    app.until_changed(PANE, "the schedule", || app.chord("Ctrl+Shift+D"));
+    app.shot("schedule-again");
+    app.until_changed(PANE, "the second task's card", || {
+        app.click(SECOND.0, SECOND.1)
+    });
+    app.shot("no-agent-card");
+    app.until_changed(PANE, "the agent form", || {
+        app.click(ADD_AGENT.0, ADD_AGENT.1)
+    });
+    // The Claude Code preset, then Add & Start.
+    app.until_changed(PANE, "the preset filled in", || app.click(590, 203));
+    app.shot("agent-form");
+    app.click(590, 626);
+    wait_status(&mut mcp, "claude", "Running");
+    wait_until("the second task on its command line", T, || {
+        e.read("claude.args").contains("Order paper")
+    });
+    app.shot("added");
+    let saved = std::fs::read_to_string(&projects).unwrap();
+    assert!(saved.contains(&format!("\"{front}\" = true")), "{saved}");
+}
+
 /// Claude's `Stop` hook with a background task still running turns the
 /// agent's dot into the "waiting" ring; the turn that task starts when it
 /// ends (`UserPromptSubmit`) brings the plain dot back.

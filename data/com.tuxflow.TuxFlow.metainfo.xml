@@ -49,6 +49,11 @@
     <color type="primary" scheme_preference="light">#e8e8f0</color>
   </branding>
   <releases>
+    <release version="0.2.72" date="2026-12-24">
+      <description>
+        <p>Release 0.2.72.</p>
+      </description>
+    </release>
     <release version="0.2.71" date="2026-12-24">
       <description>
         <p>Release 0.2.71.</p>

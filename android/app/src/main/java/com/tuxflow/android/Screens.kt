@@ -8,9 +8,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.text.BasicTextField
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -789,6 +791,13 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
     val context = LocalContext.current
     val density = LocalDensity.current
     fun px(look: TerminalLook) = with(density) { look.size.sp.roundToPx() }
+    val voice = remember(s.session) {
+        Dictation(
+            context,
+            type = { keys -> s.session.write(keys) },
+            onProblem = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() },
+        )
+    }
     val viewClient = remember(s.session) {
         ViewCallbacks(
             context,
@@ -796,12 +805,35 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
             latches,
             stepSize = { step -> model.changeLook(model.look.copy(size = model.look.size + step)) },
             takesImages = { model.canUpload },
-            onImage = { uri, release -> model.sendImages(s.agent, listOf(uri), release) },
+            onImage = { uri, release ->
+                voice.cancel()
+                model.sendImages(s.agent, listOf(uri), release)
+            },
+            onInput = voice::cancel,
         )
     }
     // Android's photo picker: no storage permission, the user picks.
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Images.MAX_COUNT)) { uris ->
         if (uris.isNotEmpty()) model.sendImages(s.agent, uris)
+    }
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            voice.start()
+        } else {
+            Toast.makeText(context, "To talk to an agent, allow TuxFlow the microphone in Android's settings.", Toast.LENGTH_LONG).show()
+        }
+    }
+    val connected = !model.reconnecting && model.endedWith == null
+    LaunchedEffect(voice, connected) { if (!connected) voice.cancel() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(voice, lifecycle) {
+        // Off screen Android takes the microphone away.
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) voice.finishNow() }
+        lifecycle.addObserver(obs)
+        onDispose {
+            lifecycle.removeObserver(obs)
+            voice.cancel()
+        }
     }
     Column(Modifier.fillMaxSize().imePadding().background(model.theme.bg)) {
         // One slim line: the terminal gets the height. The back target spans
@@ -874,14 +906,31 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
             keyboard = keyboard,
             onKeyboard = { model.terminalView?.let { toggleKeyboard(it, keyboard) } },
             onAttach = if (model.canUpload) {
-                { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                {
+                    voice.cancel()
+                    pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
             } else {
                 null
             },
             attaching = model.uploading > 0,
+            voice = voice.state,
         ) {
+            if (it == ExtraKey.Mic) {
+                when {
+                    voice.state != Dictation.State.Off -> voice.finish()
+                    !connected -> Toast.makeText(context, "Not connected.", Toast.LENGTH_SHORT).show()
+                    context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> voice.start()
+                    else -> askMic.launch(Manifest.permission.RECORD_AUDIO)
+                }
+                model.terminalView?.resetKeyboardInput()
+                return@KeyRows
+            }
+            voice.cancel()
             model.terminalView?.resetKeyboardInput()
             it.press(s.session, latches)
+            // A command's name comes next, so `/` brings the keyboard for it.
+            if (it == ExtraKey.Slash && !keyboard) model.terminalView?.let { tv -> toggleKeyboard(tv, shown = false) }
         }
     }
 }
@@ -891,10 +940,12 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
  * than arrows), wrap onto a second row past [KEYS_PER_ROW], and stop growing
  * on a tablet. The terminal and Settings' preview draw the same rows. The
  * first row starts with ⌨, which is not one of the user's keys: it is the
- * only way to the keyboard, since a tap on the terminal is a click; lit
+ * way to the keyboard (as is `/`), since a tap on the terminal is a click; lit
  * while the keyboard is up ([keyboard]). Then 📎, where the server takes
  * images ([onAttach]), with a gold band sweeping it while one is on its way
- * ([attaching]): a lit key reads as a latch, not as work under way.
+ * ([attaching]): a lit key reads as a latch, not as work under way. The
+ * microphone does both: lit while it listens, swept while the last words
+ * are on their way ([voice]).
  */
 @Composable
 internal fun KeyRows(
@@ -904,6 +955,7 @@ internal fun KeyRows(
     onKeyboard: () -> Unit = {},
     onAttach: (() -> Unit)? = null,
     attaching: Boolean = false,
+    voice: Dictation.State = Dictation.State.Off,
     onPress: (ExtraKey) -> Unit,
 ) {
     val slots = KeySlot.of(keys)
@@ -935,9 +987,11 @@ internal fun KeyRows(
                             }
                             is KeySlot.One -> slot.key
                         }
-                        val latched = (key == ExtraKey.Ctrl && latches.ctrl) || (key == ExtraKey.Alt && latches.alt)
+                        val latched = (key == ExtraKey.Ctrl && latches.ctrl) || (key == ExtraKey.Alt && latches.alt) ||
+                            (key == ExtraKey.Mic && voice == Dictation.State.Listening)
+                        val busy = key == ExtraKey.Mic && voice == Dictation.State.Finishing
                         val share = if (key.icon == null && key.label.any(Char::isLetter)) 1.3f else 1f
-                        KeyButton(key.label, Modifier.weight(share), icon = key.icon, latched = latched) { onPress(key) }
+                        KeyButton(key.label, Modifier.weight(share), icon = key.icon, latched = latched, busy = busy) { onPress(key) }
                     }
                     if (i == 0 && typing == row.size) attach()
                 }

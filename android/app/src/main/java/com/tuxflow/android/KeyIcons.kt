@@ -20,6 +20,9 @@ object KeyIcons {
     /** A paper clip, drawn upright and turned 45°. */
     val Attach = icon("Attach", "M15 8v8a3 3 0 0 1-6 0V6.5a1.5 1.5 0 0 1 3 0V14", rotate = 45f)
 
+    /** A microphone on its stand: talk ([Dictation]). */
+    val Mic = icon("Mic", "M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3")
+
     val Up = icon("Up", "M12 19V5M6 11l6-6 6 6")
     val Down = icon("Down", "M12 5v14M6 13l6 6 6-6")
     val Left = icon("Left", "M19 12H5M11 6l-6 6 6 6")
@@ -56,6 +59,7 @@ object KeyIcons {
 /** The icon a key shows instead of its label, if it has one. */
 val ExtraKey.icon: ImageVector?
     get() = when (this) {
+        ExtraKey.Mic -> KeyIcons.Mic
         ExtraKey.Up -> KeyIcons.Up
         ExtraKey.Down -> KeyIcons.Down
         ExtraKey.Left -> KeyIcons.Left

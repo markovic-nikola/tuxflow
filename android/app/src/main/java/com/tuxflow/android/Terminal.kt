@@ -253,6 +253,8 @@ class ViewCallbacks(
     private val takesImages: () -> Boolean = { false },
     /** An image the keyboard inserted; `release` once it has been read. */
     private val onImage: (Uri, () -> Unit) -> Unit = { _, release -> release() },
+    /** A key or a click is about to reach the agent: [Dictation] must not correct across it. */
+    private val onInput: () -> Unit = {},
 ) : TerminalViewClient {
     override fun acceptsKeyboardImages() = takesImages()
 
@@ -270,6 +272,7 @@ class ViewCallbacks(
      * way. The key row's ⌨ ([toggleKeyboard]) opens it.
      */
     override fun onSingleTapUp(e: MotionEvent) {
+        onInput()
         view()?.apply {
             requestFocus()
             // The click may have moved the agent's cursor.
@@ -284,14 +287,20 @@ class ViewCallbacks(
     override fun shouldUseCtrlSpaceWorkaround() = false
     override fun isTerminalViewSelected() = true
     override fun copyModeChanged(copyMode: Boolean) {}
-    override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession) = false
+    override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
+        if (!e.isSystem) onInput()
+        return false
+    }
     override fun onKeyUp(keyCode: Int, e: KeyEvent) = false
     override fun onLongPress(event: MotionEvent) = false
     override fun readControlKey(): Boolean = latches.takeCtrl()
     override fun readAltKey(): Boolean = latches.takeAlt()
     override fun readShiftKey() = false
     override fun readFnKey() = false
-    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession) = false
+    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+        onInput()
+        return false
+    }
     override fun onEmulatorSet() {}
     override fun logError(tag: String, message: String) { Log.e(tag, message) }
     override fun logWarn(tag: String, message: String) { Log.w(tag, message) }
@@ -347,6 +356,7 @@ enum class ExtraKey(val label: String, val hint: String, private val keyCode: In
     Pipe("|", "Pipe", text = "|"),
     Tilde("~", "Tilde", text = "~"),
     Dash("-", "Dash", text = "-"),
+    Mic("Mic", "Talk: types what you say"),
     ;
 
     val isModifier: Boolean get() = this == Ctrl || this == Alt
@@ -359,6 +369,7 @@ enum class ExtraKey(val label: String, val hint: String, private val keyCode: In
         when (this) {
             Ctrl -> latches.ctrl = !latches.ctrl
             Alt -> latches.alt = !latches.alt
+            Mic -> Unit // the terminal screen's: Dictation
             else -> {
                 val ctrl = latches.takeCtrl()
                 val alt = latches.takeAlt()
@@ -379,12 +390,13 @@ enum class ExtraKey(val label: String, val hint: String, private val keyCode: In
          * What the row shows until the user picks: what a coding agent asks
          * for most, `/` first for its commands.
          */
-        val DEFAULT = listOf(Slash, Esc, Ctrl, Tab, Alt, Up, Down, Left, Right, Enter)
+        val DEFAULT = listOf(Slash, Esc, Ctrl, Mic, Alt, Up, Down, Left, Right, Enter)
 
-        /** Earlier defaults: with ⇧Tab where Alt is now, then without `/` (both until 2026-12-18). */
+        /** Earlier defaults: with ⇧Tab where Alt is now, then without `/` (both until 2026-12-18), then with Tab where the microphone is (until 2026-12-24). */
         private val OLD_DEFAULTS = listOf(
             listOf(Esc, Ctrl, Tab, BackTab, Up, Down, Left, Right, Enter),
             listOf(Esc, Ctrl, Tab, Alt, Up, Down, Left, Right, Enter),
+            listOf(Slash, Esc, Ctrl, Tab, Alt, Up, Down, Left, Right, Enter),
         )
 
         /**

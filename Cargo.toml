@@ -9,7 +9,7 @@ exclude = ["spike", "vendor/iced_wgpu", "vendor/iced_tiny_skia"]
 # every package must inherit this rather than carry its own.
 # scripts/release.sh bumps the first `version = ` line, which is this one.
 [workspace.package]
-version = "0.2.72"
+version = "0.2.73"
 
 # iced's two renderers, each with a one-place fix canvas shapes need (the
 # sidebar's status dots) wherever Vulkan is missing: vendor/VENDOR.md. Drop

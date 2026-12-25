@@ -79,6 +79,14 @@ data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, 
     fun waiting(): List<Agent> = agents.filter { it.needsUser(now) }
 
     fun finished(): List<Agent> = agents.filter { it.finished(now) }
+
+    /**
+     * Without the bells the user was there for: [until] says when each
+     * session's terminal was last on screen here, on the server's clock. The
+     * server drops a bell when an agent is opened, not one rung while it is.
+     */
+    fun seen(until: Map<String, Long>): AgentList =
+        copy(agents = agents.map { if (it.rang > 0 && it.rang <= (until[it.session] ?: 0)) it.copy(rang = 0) else it })
 }
 
 /**

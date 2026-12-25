@@ -221,7 +221,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private suspend fun load(): Boolean {
         val r = remote ?: return false
         return try {
-            list = r.agents()
+            val fresh = r.agents()
+            (screen as? Screen.Terminal)?.let { watched[it.agent.session] = fresh.now }
+            list = fresh.seen(watched)
             problem = null
             lastGood = System.currentTimeMillis()
             fetchIcons()
@@ -469,7 +471,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         hostKey = null
     }
 
-    /** Keep the list fresh while it is on screen. */
+    /** Keep the list fresh while it, or a terminal whose bar tells of the others ([Notice]), is on screen. */
     fun startPolling() {
         poll?.cancel()
         poll = viewModelScope.launch {
@@ -507,7 +509,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             if (!load()) return@launch
             val agent = list?.agents?.firstOrNull { it.session == session && it.running } ?: return@launch
-            (screen as? Screen.Terminal)?.session?.finishIfRunning()
+            leaveTerminal()
             settingsOpen = false
             open(agent)
         }
@@ -547,9 +549,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             lastOpened = agent.dir
             getApplication<Application>().getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).edit().putString(LAST_OPENED, agent.dir).apply()
         }
-        // Beside the list another agent can be picked while one is open: one
-        // live terminal at a time, the old one detached as Back would.
-        (screen as? Screen.Terminal)?.session?.finishIfRunning()
+        // Another agent can be picked while one is open (beside the list, or
+        // from the bar): one live terminal at a time, the old one detached as
+        // Back would.
+        leaveTerminal()
         lateinit var session: TerminalSession
         val transport = SshTransport(
             r,
@@ -571,8 +574,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         )
         transport.session = session
         AlertService.dismiss(getApplication(), agent.session)
-        // The poll stops with the list leaving the screen (AgentsScreen), not
-        // here: beside a terminal on a wide screen the list stays and polls.
         endedWith = null
         reconnecting = false
         show(Screen.Terminal(agent, command, session))
@@ -709,9 +710,22 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         screen = next
     }
 
+    /** When each session's terminal was last on screen, on the server's clock ([AgentList.seen]). */
+    private val watched = HashMap<String, Long>()
+
+    private fun leaveTerminal() {
+        val open = screen as? Screen.Terminal ?: return
+        // The bell may have rung since the last poll.
+        list?.let {
+            watched[open.agent.session] = it.now + (System.currentTimeMillis() - lastGood).coerceAtLeast(0) / 1000
+            list = it.seen(watched)
+        }
+        open.session.finishIfRunning()
+    }
+
     /** Back from a terminal: closing the channel detaches; the agent keeps running. */
     fun closeTerminal() {
-        (screen as? Screen.Terminal)?.session?.finishIfRunning()
+        leaveTerminal()
         endedWith = null
         reconnecting = false
         show(Screen.Agents)
@@ -719,9 +733,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun editServer() {
-        stopPolling()
         settingsOpen = false
-        (screen as? Screen.Terminal)?.session?.finishIfRunning()
+        leaveTerminal()
         show(Screen.Setup)
     }
 

@@ -140,6 +140,7 @@ private fun AppScreens(model: AppModel, wide: Boolean) {
         // The list: on its own, or beside the terminal on a wide screen
         // unless the bar's toggle hid it.
         val listShown = s == Screen.Agents || (terminal != null && wide && model.sidebarShown)
+        if (s != Screen.Setup) PollList(model, listShown)
         if (s == Screen.Setup) {
             SetupScreen(model)
         } else {
@@ -172,6 +173,32 @@ private fun AppScreens(model: AppModel, wide: Boolean) {
         model.taskOpen?.let { TaskSheet(model, it) }
         model.adding?.let { AddTaskSheet(model, it) }
         if (model.settingsOpen) SettingsScreen(model)
+    }
+}
+
+/**
+ * Keeps the agent list fresh while the app is on screen: for the list
+ * itself, or for what the bar of a terminal over it says of the others. One
+ * effect for both, since one screen leaving would stop what the next has
+ * just started; the list coming into view reads it anew at once.
+ */
+@Composable
+private fun PollList(model: AppModel, listShown: Boolean) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, listShown) {
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_RESUME -> model.startPolling()
+                Lifecycle.Event.ON_PAUSE -> model.stopPolling()
+                else -> {}
+            }
+        }
+        // Added while resumed, it is told ON_RESUME at once.
+        lifecycle.addObserver(obs)
+        onDispose {
+            lifecycle.removeObserver(obs)
+            model.stopPolling()
+        }
     }
 }
 
@@ -320,22 +347,6 @@ private fun HostKeyDialog(model: AppModel, k: HostKeyProblem) {
 /** The list screen; on a wide screen also the sidebar of the open terminal. */
 @Composable
 private fun AgentsScreen(model: AppModel) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val obs = LifecycleEventObserver { _, e ->
-            when (e) {
-                Lifecycle.Event.ON_RESUME -> model.startPolling()
-                Lifecycle.Event.ON_PAUSE -> model.stopPolling()
-                else -> {}
-            }
-        }
-        lifecycle.addObserver(obs)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) model.startPolling()
-        onDispose {
-            lifecycle.removeObserver(obs)
-            model.stopPolling()
-        }
-    }
     val list = model.list
     val server = model.server
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -570,7 +581,7 @@ private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, openTint: C
             .padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-            StatusDot(state)
+            StatusDot(state, finished)
             Spacer(Modifier.width(13.dp))
             Column(Modifier.weight(1f)) {
                 val since = if (a.calls) " · ${ago(now - a.rang)}" else ""
@@ -588,8 +599,7 @@ private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, openTint: C
                             SpanStyle(
                                 color = when {
                                     state == AgentState.Failed -> Tf.Crashed
-                                    waiting -> Tf.Attention
-                                    finished -> Tf.Idle
+                                    waiting || finished -> Tf.Attention
                                     state == AgentState.Stopped -> Tf.Dim
                                     else -> Tf.Secondary
                                 },
@@ -632,12 +642,14 @@ private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, openTint: C
 }
 
 /**
- * The desktop's status light: amber arc while working, pink while waiting,
- * red when an error stopped it, green idle, in a still ring while something
- * it started runs on, hollow stopped. A halo is news: nobody has looked yet.
+ * The desktop's status light: amber arc while working, red when an error
+ * stopped it, green idle, in a still ring while something it started runs
+ * on, hollow stopped. Pink is the desktop's attention badge: a "!" when the
+ * agent needs the user, a plain disc when it [finished] and nobody has
+ * looked yet.
  */
 @Composable
-private fun StatusDot(state: AgentState) {
+private fun StatusDot(state: AgentState, finished: Boolean = false) {
     val spin = rememberInfiniteTransition(label = "spin")
     val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart), label = "angle")
     Canvas(Modifier.size(11.dp).then(if (state == AgentState.Working) Modifier.rotate(angle) else Modifier)) {
@@ -647,13 +659,19 @@ private fun StatusDot(state: AgentState) {
             drawCircle(color, radius = r)
         }
         when (state) {
-            AgentState.Waiting -> halo(Tf.Attention)
+            AgentState.Waiting -> {
+                halo(Tf.Attention)
+                val w = 1.7.dp.toPx()
+                drawLine(Tf.AttentionGround, Offset(center.x, r * 0.5f), Offset(center.x, r * 1.1f), w, StrokeCap.Round)
+                drawCircle(Tf.AttentionGround, radius = w / 2, center = Offset(center.x, r * 1.55f))
+            }
             AgentState.Failed -> halo(Tf.Crashed)
-            AgentState.Finished -> halo(Tf.Idle)
+            AgentState.Finished -> halo(Tf.Attention)
             AgentState.Background -> {
                 val w = 1.5.dp.toPx()
-                drawCircle(Tf.Idle, radius = r * 0.45f)
-                drawCircle(Tf.Idle, radius = r - w / 2, style = Stroke(w))
+                val color = if (finished) Tf.Attention else Tf.Idle
+                drawCircle(color, radius = r * 0.45f)
+                drawCircle(color, radius = r - w / 2, style = Stroke(w))
             }
             AgentState.Working -> {
                 val w = 2.dp.toPx()
@@ -835,6 +853,10 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
             voice.cancel()
         }
     }
+    // The list beside the terminal says it already.
+    val notice = model.list?.takeUnless { wide && model.sidebarShown }?.let { Notice.of(it, s.agent) }
+    var noticeOpen by remember(s.session) { mutableStateOf(false) }
+    LaunchedEffect(notice == null) { if (notice == null) noticeOpen = false }
     Column(Modifier.fillMaxSize().imePadding().background(model.theme.bg)) {
         // One slim line: the terminal gets the height. The back target spans
         // the bar's height and a thumb's width, the agent and its project
@@ -860,6 +882,11 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(end = 12.dp),
             )
+            if (notice != null) {
+                NoticePill(notice) {
+                    if (notice.agents.size == 1) model.open(notice.agents[0]) else noticeOpen = !noticeOpen
+                }
+            }
         }
         AndroidView(
             factory = { ctx ->
@@ -931,6 +958,87 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
             it.press(s.session, latches)
             // A command's name comes next, so `/` brings the keyboard for it.
             if (it == ExtraKey.Slash && !keyboard) model.terminalView?.let { tv -> toggleKeyboard(tv, shown = false) }
+        }
+    }
+    val now = model.list?.now
+    if (noticeOpen && notice != null && now != null) {
+        NoticeMenu(notice, s.agent, now, onDismiss = { noticeOpen = false }) {
+            noticeOpen = false
+            model.open(it)
+        }
+    }
+}
+
+/** The other agents in the terminal's bar, pink as in the list. Its target is the bar's full height. */
+@Composable
+private fun NoticePill(notice: Notice, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxHeight().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.height(24.dp).widthIn(max = 200.dp).clip(RoundedCornerShape(12.dp))
+                .background(Tf.Attention.copy(alpha = 0.18f)).padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusDot(if (notice.urgent) AgentState.Waiting else AgentState.Finished)
+            Spacer(Modifier.width(8.dp))
+            // A long name is what gives way, never what it wants.
+            if (notice.name != null) {
+                NoticeText(notice.name, Modifier.weight(1f, fill = false))
+                Spacer(Modifier.width(4.dp))
+            }
+            NoticeText(if (notice.more > 0) "${notice.what} +${notice.more}" else notice.what)
+        }
+    }
+}
+
+@Composable
+private fun NoticeText(text: String, modifier: Modifier = Modifier) {
+    Text(text, color = Tf.Attention, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
+}
+
+/**
+ * All of them under the bar, to pick one from. Drawn over the terminal
+ * rather than as a popup, which would take the focus and the keyboard with
+ * it, and a terminal that changes size changes it on the desktop too.
+ */
+@Composable
+private fun NoticeMenu(notice: Notice, open: Agent, now: Long, onDismiss: () -> Unit, onPick: (Agent) -> Unit) {
+    BackHandler(onBack = onDismiss)
+    Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClick = onDismiss)) {
+        val shape = RoundedCornerShape(12.dp)
+        Column(
+            Modifier.align(Alignment.TopEnd).padding(top = 40.dp, start = 8.dp, end = 8.dp).widthIn(max = 280.dp)
+                .heightIn(max = 280.dp).clip(shape).background(Tf.Raised).border(1.dp, Tf.Chip, shape)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            for (a in notice.agents) {
+                val state = a.state(now)
+                val finished = a.finished(now)
+                val what = when {
+                    finished -> "finished"
+                    state == AgentState.Failed -> "stopped"
+                    else -> "needs you"
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 46.dp).clickable(role = Role.Button) { onPick(a) }.padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusDot(state, finished)
+                    Spacer(Modifier.width(13.dp))
+                    Text(
+                        notice.label(a, open),
+                        color = Tf.Text,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    NoticeText(if (a.rang > 0) "$what · ${ago(now - a.rang)}" else what)
+                }
+            }
         }
     }
 }

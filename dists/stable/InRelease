@@ -1,0 +1,39 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Fri, 25 Dec 2026 17:54:23 +0000
+Description: TuxFlow apt repository
+Label: TuxFlow
+Origin: TuxFlow
+Suite: stable
+MD5Sum:
+ 4465087802c6463828e60d8c08d51aa1             5030 main/binary-amd64/Packages
+ 3d0a45dea7834a4c46b84e72f378ba7c             1462 main/binary-amd64/Packages.gz
+SHA1:
+ e485541d3d120938d93ed7592e6e933c5855ad08             5030 main/binary-amd64/Packages
+ 9f079b7c6ac112857f334d37bcf8b66e0163e22f             1462 main/binary-amd64/Packages.gz
+SHA256:
+ d0cd3551b5d279696968a45ac1af4125484b4d5d33fa7d52df9f1df8284b56d9             5030 main/binary-amd64/Packages
+ 3174fbf0e14b719da3855669585de060182b7c052d1213d8c168cdc759604105             1462 main/binary-amd64/Packages.gz
+SHA512:
+ 43d41c99fc159632ad6b66ee4779db55c94b1446b17fa855cd95da9029c0a7bc5042bd3bc623150b5db09ee4b70e45ecab3deeda40a3c933be3974c234b7774f             5030 main/binary-amd64/Packages
+ 8e67665bfefe1f25e391a70de65acfa6c4b65506fac6dfe0b98cdfe180223c39b895467ea6cabf6b9bfca9301dfff7b97aa0c9385723ae2bc9f6cd902baae325             1462 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEqxo+L7TfD9cevRPkj/Tpc5uAHMQFAmsurc8ACgkQj/Tpc5uA
+HMS8DA/+MWxrH0Q2XuxysPLHrucd5b+nGfxEYv+y2SpEXNJqbm0nPhOUFJhgLTN9
++ij53h/ef+sSLpoLLam7qAszHE5OtPVyYYYHfDV6KGs9hRFeQeT11cBH/4UuUTH4
+eiSwHXEA8IOCSya00BuYK2YLIhlQg7FiB36afbV5ONFIWCEP7kbQadRIuc+ERxPP
+RJ1JpmiEytHCx/Jy0gB+y3xQ3wFdHUV8NeejdoJHY4rQ5tz0ZJdl3i3kKzvfFBY8
+okntD7n2g+N00VO0vbH1wJP4jE5+dPKY3ITyJVc0Ac3f0TbMJw4HuYcTNu891GbE
+olqxc9NA0+uDogDbZwRFgtNzUmwBCLrnMyUBJ8QL8DgG25EfIk5oOsrgdL6Y3XRo
+PnLAThT9Eqj8VNCIl6Wax6eyvIFCdbx7FWnbHKaSyE+kfHxIs2D/AFWndl5kPv1Y
+2pz6MK1Q07oIkfULUaHYT9J1p4A666WkEZWPxCtOOlnBBNe6kvgrojhDK/YyMrPF
+8v1pNqum+P2bmBBLFFPJgDciCDHQ07D2Yc4m2uijFtw7tKLBIpIR9Zl+ZxZ+cNjA
+GXKQDZvB+UctUxPzcwUKX8+l7FTFZJancI3uPrWETyraCay/XrmmfNJdyYijzfiB
+PX8tahcUYkGxDOT0nk/7csK0+XVGx7wdzYOkKU/AI7UT/hGHszk=
+=UggU
+-----END PGP SIGNATURE-----

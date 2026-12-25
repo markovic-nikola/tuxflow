@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -236,6 +237,18 @@ fun toggleKeyboard(view: TerminalView, shown: Boolean) {
         view.requestFocus()
         imm.showSoftInput(view, 0)
     }
+}
+
+/** Shows the soft keyboard for [view], once its window has the focus Android wants for that: an alert may still be bringing it up. */
+fun showKeyboard(view: TerminalView) {
+    if (view.hasWindowFocus()) return toggleKeyboard(view, shown = false)
+    view.viewTreeObserver.addOnWindowFocusChangeListener(object : ViewTreeObserver.OnWindowFocusChangeListener {
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            if (!hasFocus) return
+            view.viewTreeObserver.removeOnWindowFocusChangeListener(this)
+            view.post { toggleKeyboard(view, shown = false) }
+        }
+    })
 }
 
 /**

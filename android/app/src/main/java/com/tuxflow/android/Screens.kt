@@ -642,9 +642,10 @@ private fun AgentRow(a: Agent, now: Long, choosing: Boolean = false, openTint: C
 }
 
 /**
- * The desktop's status light: amber arc while working, red when an error
- * stopped it, green idle, in a still ring while something it started runs
- * on, hollow stopped. Pink is the desktop's attention badge: a "!" when the
+ * The desktop's status light, in the gold of a remote project, as every one
+ * here is: an arc while working, a disc at rest, in a still ring while
+ * something it started runs on; red when an error stopped it, hollow
+ * stopped. Pink is the desktop's attention badge: a "!" when the
  * agent needs the user, a plain disc when it [finished] and nobody has
  * looked yet.
  */
@@ -669,17 +670,17 @@ private fun StatusDot(state: AgentState, finished: Boolean = false) {
             AgentState.Finished -> halo(Tf.Attention)
             AgentState.Background -> {
                 val w = 1.5.dp.toPx()
-                val color = if (finished) Tf.Attention else Tf.Idle
+                val color = if (finished) Tf.Attention else Tf.Remote
                 drawCircle(color, radius = r * 0.45f)
                 drawCircle(color, radius = r - w / 2, style = Stroke(w))
             }
             AgentState.Working -> {
                 val w = 2.dp.toPx()
-                drawCircle(Tf.Working.copy(alpha = 0.25f), radius = r - w / 2, style = Stroke(w))
-                drawArc(Tf.Working, -90f, 90f, false, style = Stroke(w, cap = StrokeCap.Round),
+                drawCircle(Tf.Remote.copy(alpha = 0.25f), radius = r - w / 2, style = Stroke(w))
+                drawArc(Tf.Remote, -90f, 90f, false, style = Stroke(w, cap = StrokeCap.Round),
                     topLeft = Offset(w / 2, w / 2), size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w))
             }
-            AgentState.Idle -> drawCircle(Tf.Idle, radius = r)
+            AgentState.Idle -> drawCircle(Tf.Remote, radius = r)
             AgentState.Stopped -> drawCircle(Tf.Stopped, radius = r - 0.75.dp.toPx(), style = Stroke(1.5.dp.toPx()))
         }
     }
@@ -895,7 +896,7 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
                     // Focus once attached to the window: before that the request is
                     // dropped, keys go to the focused Compose button instead, and an
                     // Enter meant for the agent "clicks" the back arrow.
-                    post { requestFocus() }
+                    post { if (s.typing) showKeyboard(this) else requestFocus() }
                 }
             },
             update = {

@@ -36,7 +36,8 @@ import java.time.LocalDateTime
 sealed interface Screen {
     data object Setup : Screen
     data object Agents : Screen
-    data class Terminal(val agent: Agent, val command: String, val session: TerminalSession) : Screen
+    /** With [typing] it opens with the keyboard up. */
+    data class Terminal(val agent: Agent, val command: String, val session: TerminalSession, val typing: Boolean = false) : Screen
 }
 
 /** Everything the screens show, kept across rotation. */
@@ -500,28 +501,45 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { load() }
     }
 
-    fun open(agent: Agent) {
+    fun open(agent: Agent, typing: Boolean = false) {
         // Picked again in the sidebar: it is the terminal beside it already.
         val shown = (screen as? Screen.Terminal)?.agent
         if (shown != null && shown.session == agent.session && endedWith == null) return
         when {
-            agent.running -> openTerminal(agent, Remote.attachCommand(agent))
+            agent.running -> openTerminal(agent, Remote.attachCommand(agent), typing)
             agent.resume || agent.pick -> starting = agent
             else -> openTerminal(agent, Remote.startCommand(agent, "new"))
         }
     }
 
-    /** A tapped alert: the agent it named, attached, once the list says it is still there. */
+    /**
+     * A tapped alert: the agent it named, attached, once the list says it is
+     * still there. The keyboard comes with it only for one that needs an
+     * answer; a finished one is there to be read.
+     */
     fun openSession(session: String) {
-        if (server == null) return
-        if ((screen as? Screen.Terminal)?.agent?.session == session) return
+        val r = remote ?: return
         viewModelScope.launch {
+            if ((screen as? Screen.Terminal)?.agent?.session == session) {
+                // Asked anew: load() takes the bell of an open terminal as seen.
+                if (needsUser(r, session)) terminalView?.let(::showKeyboard)
+                return@launch
+            }
             if (!load()) return@launch
             val agent = list?.agents?.firstOrNull { it.session == session && it.running } ?: return@launch
             leaveTerminal()
             settingsOpen = false
-            open(agent)
+            open(agent, typing = list?.let { agent.needsUser(it.now) } == true)
         }
+    }
+
+    private suspend fun needsUser(r: Remote, session: String): Boolean = try {
+        val fresh = r.agents()
+        fresh.agents.any { it.session == session && it.needsUser(fresh.now) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
     }
 
     fun start(agent: Agent, how: String) {
@@ -552,7 +570,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var lastOpened by mutableStateOf(app.getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).getString(LAST_OPENED, null))
         private set
 
-    private fun openTerminal(agent: Agent, command: String) {
+    private fun openTerminal(agent: Agent, command: String, typing: Boolean = false) {
         val r = remote ?: return
         if (lastOpened != agent.dir) {
             lastOpened = agent.dir
@@ -585,7 +603,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         AlertService.dismiss(getApplication(), agent.session)
         endedWith = null
         reconnecting = false
-        show(Screen.Terminal(agent, command, session))
+        show(Screen.Terminal(agent, command, session, typing))
     }
 
     /** Whether the server's tuxflow-agents takes images (`--upload`). */

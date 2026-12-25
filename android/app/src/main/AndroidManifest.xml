@@ -27,12 +27,16 @@
         android:label="${appLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.TuxFlow">
+        <!-- stateHidden: a terminal holds the focus of an editor, and with the
+             state left open Android showed the keyboard for it whenever an
+             alert or the launcher brought the app up. The app shows it itself
+             where it is wanted (showKeyboard). -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:exported="true"
             android:launchMode="singleTask"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="stateHidden|adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

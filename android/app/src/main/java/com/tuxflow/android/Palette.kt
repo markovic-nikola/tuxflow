@@ -23,7 +23,6 @@ object Tf {
     val OnRemote = Color(0xFF201A08)
     val Idle = Color(0xFF73C991)
     val OnIdle = Color(0xFF10241A)
-    val Working = Color(0xFFE0A030)
     val Attention = Color(0xFFF58FC7)
     val AttentionGround = Color(0xFF24161F)
     val Crashed = Color(0xFFF14C4C)

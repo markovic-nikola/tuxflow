@@ -150,16 +150,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         private set
     val updateState: UpdateState get() = Updates.state
 
-    init {
-        // After the properties above: an init block runs where it stands.
-        checkForUpdate()
-    }
+    /** The last check got no answer, so nothing is known to be up to date. */
+    var updateUnknown by mutableStateOf(false)
+        private set
 
     /** The last answer, read again on launch, so a check every start costs nothing. */
     private fun remembered(): Release? =
         updatePrefs.getString("answer", null)?.let(Updates::parse)?.takeIf { updatable && Updates.newer(it.version, version) }
 
-    /** Ask GitHub, at most every [Updates.CHECK_EVERY_MS] unless [force]d (Settings). */
+    /**
+     * Ask GitHub, at most every [Updates.CHECK_EVERY_MS] unless [force]d
+     * (Settings). Asked whenever the app comes on screen, not only when it
+     * starts: on a tablet it stays alive for days.
+     */
     fun checkForUpdate(force: Boolean = false) {
         if (!updatable || updateChecking) return
         val last = updatePrefs.getLong("checked", 0L)
@@ -167,6 +170,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         updateChecking = true
         viewModelScope.launch {
             val answer = Updates.latestAnswer()
+            updateUnknown = answer == null
             if (answer != null) {
                 updatePrefs.edit().putLong("checked", System.currentTimeMillis()).putString("answer", answer).apply()
                 update = remembered()

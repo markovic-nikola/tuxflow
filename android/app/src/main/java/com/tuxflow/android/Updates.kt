@@ -49,9 +49,9 @@ object Updates {
 
     /**
      * How often the app asks at most. GitHub allows an address 60 unsigned
-     * API calls an hour, and a release a day is the most there ever is.
+     * API calls an hour.
      */
-    const val CHECK_EVERY_MS = 6 * 60 * 60 * 1000L
+    const val CHECK_EVERY_MS = 60 * 60 * 1000L
 
     var state by mutableStateOf<UpdateState>(UpdateState.Idle)
 

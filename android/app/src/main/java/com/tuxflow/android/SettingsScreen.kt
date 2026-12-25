@@ -166,6 +166,7 @@ private fun IndexPage(model: AppModel) {
             val (line, action) = when {
                 update != null -> "TuxFlow ${model.version} · ${update.version} available, tap to install" to model::installUpdate
                 model.updateChecking -> "TuxFlow ${model.version} · checking for updates…" to null
+                model.updateUnknown -> "TuxFlow ${model.version} · couldn't check for updates, tap to try again" to { model.checkForUpdate(force = true) }
                 else -> "TuxFlow ${model.version} · up to date, tap to check" to { model.checkForUpdate(force = true) }
             }
             Text(

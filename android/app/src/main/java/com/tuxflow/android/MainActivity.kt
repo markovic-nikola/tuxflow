@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AlertService.appShown()
+        model.checkForUpdate()
     }
 
     override fun onStop() {

@@ -42,6 +42,11 @@ class MainActivity : ComponentActivity() {
         model.checkForUpdate()
     }
 
+    override fun onResume() {
+        super.onResume()
+        model.resumeUpdate()
+    }
+
     override fun onStop() {
         super.onStop()
         // A rotation stops and starts it too, with the user still here.

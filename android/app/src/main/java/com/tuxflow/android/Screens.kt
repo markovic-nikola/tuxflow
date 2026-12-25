@@ -748,12 +748,7 @@ private fun UpdateBanner(model: AppModel, release: Release) {
     ) {
         val state = model.updateState
         Text(
-            when (state) {
-                UpdateState.Idle -> "TuxFlow ${release.version} is ready to install."
-                is UpdateState.Downloading -> "Downloading TuxFlow ${release.version}… ${state.percent} %"
-                UpdateState.Installing -> "Confirm the update in Android's dialog."
-                is UpdateState.Failed -> state.why
-            },
+            state.words(release.version),
             color = Tf.Text,
             fontSize = 13.5.sp,
             modifier = Modifier.weight(1f),
@@ -765,7 +760,7 @@ private fun UpdateBanner(model: AppModel, release: Release) {
                 Spacer(Modifier.width(6.dp))
                 Pill("Update") { model.installUpdate() }
             }
-            is UpdateState.Failed -> {
+            UpdateState.NeedsAllow, is UpdateState.Failed -> {
                 Spacer(Modifier.width(8.dp))
                 Pill("Update") { model.installUpdate() }
             }

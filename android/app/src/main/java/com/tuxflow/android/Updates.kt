@@ -38,10 +38,24 @@ data class Release(val version: String, val apkUrl: String, val size: Long, val 
 /** Where an update stands, drawn by the list's banner and Settings. */
 sealed interface UpdateState {
     data object Idle : UpdateState
+    /** Android's setting that lets TuxFlow install apps is open; the install goes on once it is given. */
+    data object NeedsAllow : UpdateState
     data class Downloading(val percent: Int) : UpdateState
     /** Handed to Android's installer, which asks the user. */
     data object Installing : UpdateState
     data class Failed(val why: String) : UpdateState
+
+    /** How the update to [version] goes, in words. */
+    fun words(version: String): String = when (this) {
+        Idle -> "TuxFlow $version is ready to install."
+        NeedsAllow -> "Allow TuxFlow to install apps, and the update goes on."
+        is Downloading -> "Downloading TuxFlow $version… $percent %"
+        Installing -> "Confirm the update in Android's dialog."
+        is Failed -> why
+    }
+
+    /** Whether it goes on by itself, with nothing to tap in the app. */
+    val busy: Boolean get() = this is Downloading || this == Installing
 }
 
 object Updates {
@@ -109,27 +123,27 @@ object Updates {
     suspend fun install(context: Context, release: Release) {
         val app = context.applicationContext
         if (!app.packageManager.canRequestPackageInstalls()) {
-            // Android lets an app install others only once the user allows it
-            // in Settings; the next tap on Update goes through.
+            // Android lets an app install others only once the user allows it in
+            // its settings; back from there the app goes on (AppModel.resumeUpdate).
+            state = UpdateState.NeedsAllow
             app.startActivity(
                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-            state = UpdateState.Failed("Allow TuxFlow to install apps, then tap Update again.")
             return
         }
         state = UpdateState.Downloading(0)
         val apk = try {
             download(app, release)
         } catch (e: Exception) {
-            state = UpdateState.Failed("The download failed: ${e.message ?: e.javaClass.simpleName}")
+            state = UpdateState.Failed("The download failed: ${e.message ?: e.javaClass.simpleName}.")
             return
         }
         state = UpdateState.Installing
         try {
             withContext(Dispatchers.IO) { commit(app, apk) }
         } catch (e: Exception) {
-            state = UpdateState.Failed("Android refused the update: ${e.message ?: e.javaClass.simpleName}")
+            state = UpdateState.Failed("Android refused the update: ${e.message ?: e.javaClass.simpleName}.")
         }
     }
 

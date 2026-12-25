@@ -181,8 +181,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun installUpdate() {
         val r = update ?: return
-        if (Updates.state is UpdateState.Downloading || Updates.state == UpdateState.Installing) return
+        if (Updates.state.busy) return
         viewModelScope.launch { Updates.install(getApplication(), r) }
+    }
+
+    /** The app is in front again, perhaps from the setting that lets it install the update. */
+    fun resumeUpdate() {
+        if (Updates.state == UpdateState.NeedsAllow && getApplication<Application>().packageManager.canRequestPackageInstalls()) installUpdate()
     }
 
     fun skipUpdate() {

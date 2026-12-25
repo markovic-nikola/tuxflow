@@ -163,7 +163,10 @@ private fun IndexPage(model: AppModel) {
             // The version, and the update check behind it: a newer release
             // installs from here too, the banner's Later notwithstanding.
             val update = model.update
+            val state = model.updateState
             val (line, action) = when {
+                update != null && state.busy -> state.words(update.version) to null
+                update != null && state != UpdateState.Idle -> "${state.words(update.version)} Tap to try again." to model::installUpdate
                 update != null -> "TuxFlow ${model.version} · ${update.version} available, tap to install" to model::installUpdate
                 model.updateChecking -> "TuxFlow ${model.version} · checking for updates…" to null
                 model.updateUnknown -> "TuxFlow ${model.version} · couldn't check for updates, tap to try again" to { model.checkForUpdate(force = true) }

@@ -1,7 +1,7 @@
 # Maintainer: Nikola Markovic <markovic-nikola at users dot noreply dot github dot com>
 
 pkgname=tuxflow-bin
-pkgver=0.2.72
+pkgver=0.2.73
 pkgrel=1
 pkgdesc='Dev servers and AI agents, local or over SSH'
 arch=('x86_64')
@@ -22,7 +22,7 @@ provides=('tuxflow')
 conflicts=('tuxflow')
 options=('!strip' '!debug')
 source=("https://github.com/markovic-nikola/tuxflow/releases/download/v$pkgver/tuxflow-$pkgver-x86_64-linux.tar.gz")
-sha256sums=('fd6c812a6eb6cc7ee04b25268d4828b7db0e88d262b15a1b2f98f3920ac0b299')
+sha256sums=('3c60a187e2ae22a4bd6005e1347f2bc3721ffef0382bc53b415cc29b962054a1')
 
 package() {
   cd "tuxflow-$pkgver-x86_64-linux"

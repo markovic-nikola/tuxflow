@@ -18,6 +18,16 @@ version = "0.2.76"
 iced_wgpu = { path = "vendor/iced_wgpu" }
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 
+# Smaller debug builds: full debug info made every test binary 100 MB+, and
+# cargo never removes old ones (target/debug had reached 243 GB). Backtraces
+# keep their line numbers in workspace code; a debugger cannot show variables.
+# The test profile inherits this; release is untouched.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # The app: the iced shell, built on the vendored iced_term fork.
 [package]
 name = "tuxflow"

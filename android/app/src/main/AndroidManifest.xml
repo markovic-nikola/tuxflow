@@ -29,8 +29,7 @@
         android:theme="@style/Theme.TuxFlow">
         <!-- stateHidden: a terminal holds the focus of an editor, and with the
              state left open Android showed the keyboard for it whenever an
-             alert or the launcher brought the app up. The app shows it itself
-             where it is wanted (showKeyboard). -->
+             alert or the launcher brought the app up. Only the user opens it. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"

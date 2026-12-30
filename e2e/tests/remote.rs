@@ -400,10 +400,12 @@ fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
     tuxflow_e2e::write(
         &e.config.join("tuxflow/projects.toml"),
         &format!(
-            "directories = [\"{first}\", \"{second}\"]\n\n[icons]\n\"{first}\" = \"ssh://{HOST}{}\"\n",
+            "directories = [\"{first}\", \"{second}\"]\n\n[icons]\n\"{first}\" = \"ssh://{HOST}{}\"\n\n\
+             [expanded]\n\"{first}\" = false\n\"{second}\" = true\n",
             logo.display()
         ),
     );
+    e.settings("[sidebar]\nsingle_project_expand = false\n");
 
     let bin = tuxflow_e2e::workspace().join("target/release/tuxflow-host");
     let app = e.launch_with(&[], &[("TUXFLOW_HOST_BIN", bin.to_str().unwrap())]);
@@ -466,6 +468,14 @@ fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
     let _ = start.kill();
     let _ = start.wait();
     wait_status(&mut mcp, "helper", "Running");
+    // Its project's closed card opened, and the other one stayed open.
+    wait_until("the started project's card open", T, || {
+        let projects = e.config.join("tuxflow/projects.toml");
+        std::fs::read_to_string(projects).is_ok_and(|s| {
+            s.contains(&format!("\"{first}\" = true"))
+                && s.contains(&format!("\"{second}\" = true"))
+        })
+    });
     let id = wait_for("the agent running in --json", T, || {
         let list = agents(&host, &e);
         let a = agent(&list, "helper")?;

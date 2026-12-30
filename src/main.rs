@@ -2545,6 +2545,13 @@ impl App {
         );
         self.projects[pidx].entries[index].remote_fresh_next = false;
         self.keep_view(pidx, |app| app.start(pidx, index));
+        // Started by the user, just not here (their phone): show its row.
+        // Not where only one card may be open and one is: that would close
+        // the card they are working in.
+        let one_at_a_time = self.settings.sidebar.single_project_expand;
+        if !(one_at_a_time && self.projects.iter().any(|p| p.expanded)) {
+            self.ensure_expanded(pidx);
+        }
     }
 
     /// Run a start nobody clicked (an agent's tool call, an auto-restart,
@@ -11779,8 +11786,9 @@ impl App {
         }
     }
 
-    /// Open a project's card if it is closed: a filtered row acted on, or
-    /// a task handed to an agent, whose row would otherwise stay hidden.
+    /// Open a project's card if it is closed: a filtered row acted on, a
+    /// task handed to an agent or a session adopted from the host, whose
+    /// row would otherwise stay hidden.
     fn ensure_expanded(&mut self, pidx: usize) {
         if !self.projects[pidx].expanded {
             self.set_expanded(pidx, true);

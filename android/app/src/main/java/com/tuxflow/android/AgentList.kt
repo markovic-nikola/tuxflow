@@ -39,10 +39,11 @@ data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, 
      * Projects with their agents: those with an agent waiting on the user
      * first (what the app is usually opened for; the list has no card of
      * its own for them), then those with one that finished and has not been
-     * looked at, then the project whose directory is [first] — the
-     * one last opened on the phone, so coming back from its terminal does
-     * not mean scrolling down to it again — then every other one with an
-     * agent running, so the active projects stand together, then the rest.
+     * looked at, then every other one with an agent running, so the active
+     * projects stand together, then the stopped ones. The project whose
+     * directory is [first] — the one last opened on the phone — leads its
+     * part, so coming back from its terminal does not mean scrolling down to
+     * it again, but once stopped it does not stay above the running ones.
      * Within each, the desktop sidebar's order where the server says it
      * (`rank`); projects without one (another machine's, or a server from
      * before ranks) after those, by name. Running comes before the rank
@@ -54,8 +55,8 @@ data class AgentList(val protocol: Int, val now: Long, val agents: List<Agent>, 
         .sortedWith(
             compareBy<Project> { !it.waiting(now) }
                 .thenBy { !it.finished(now) }
-                .thenBy { it.dir != first }
                 .thenBy { it.running == 0 }
+                .thenBy { it.dir != first }
                 .thenBy { it.rank ?: Int.MAX_VALUE }
                 .thenBy { it.name.lowercase() },
         )

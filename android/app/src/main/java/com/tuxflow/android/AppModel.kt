@@ -548,7 +548,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         getApplication<Application>().getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).edit().putBoolean(SIDEBAR, shown).apply()
     }
 
-    /** The directory of the project last opened here, listed first (`AgentList.projects`). */
+    /** The directory of the project last opened here, listed first among the running or the stopped (`AgentList.projects`). */
     var lastOpened by mutableStateOf(app.getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).getString(LAST_OPENED, null))
         private set
 

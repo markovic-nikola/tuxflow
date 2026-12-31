@@ -2525,9 +2525,11 @@ impl App {
     /// the running ones, all if they fit (see [`Event::RevealProject`]).
     /// Only for starts the user asked for:
     /// a crash restart, a file-watch restart or a phone-started session
-    /// must not move the list under someone reading it.
-    fn reveal_later(project: u64) -> Task<Event> {
-        Task::done(Event::RevealProject(project))
+    /// must not move the list under someone reading it. Started from the
+    /// sidebar's search results, its card also stays open when they close.
+    fn reveal_started(&mut self, pidx: usize) -> Task<Event> {
+        self.keep_filtered_open(pidx);
+        Task::done(Event::RevealProject(self.projects[pidx].id))
     }
 
     /// Manual start: forgives past failures, cancels pending timers, arms
@@ -2652,6 +2654,7 @@ impl App {
         entry.throwaway = true;
         self.projects[pidx].entries.push(entry);
         let index = self.projects[pidx].entries.len() - 1;
+        self.keep_filtered_open(pidx);
         self.start(pidx, index)
     }
 
@@ -2719,7 +2722,7 @@ impl App {
                 let index = self.projects[pidx].entries.len() - 1;
                 if auto_connect {
                     let start = self.start_fresh(pidx, index);
-                    Task::batch([start, Self::reveal_later(form.project)])
+                    Task::batch([start, self.reveal_started(pidx)])
                 } else {
                     self.projects[pidx].selected = index;
                     Task::none()
@@ -3889,12 +3892,11 @@ impl App {
         self.ensure_expanded(pidx);
         let git = self.activate_project(pidx);
         let label = self.projects[pidx].entries[index].label().to_string();
-        let project = self.projects[pidx].id;
         let toast = self.show_toast(Toast::task(
             &format!("Task handed to {label}"),
             title.to_string(),
         ));
-        Task::batch([git, toast, Self::reveal_later(project)])
+        Task::batch([git, toast, self.reveal_started(pidx)])
     }
 
     fn open_git_changes(&mut self) -> Task<Event> {
@@ -6835,12 +6837,11 @@ impl App {
                 let Some(pidx) = self.project_index(project) else {
                     return Task::none();
                 };
-                self.keep_filtered_open(pidx);
                 if self.projects[pidx].entries[index].is_running() {
                     self.stop(pidx, index);
                 }
                 let start = self.start_fresh(pidx, index);
-                Task::batch([start, Self::reveal_later(project)])
+                Task::batch([start, self.reveal_started(pidx)])
             }
             Event::RevealProject(project) => {
                 let running = (self.projects.iter())
@@ -6877,7 +6878,7 @@ impl App {
                     }
                 }
                 if !tasks.is_empty() {
-                    tasks.push(Self::reveal_later(project));
+                    tasks.push(self.reveal_started(pidx));
                 }
                 Task::batch(tasks)
             }
@@ -7115,7 +7116,7 @@ impl App {
                         self.stop(pidx, index);
                     }
                     let start = self.start_fresh(pidx, index);
-                    Task::batch([start, Self::reveal_later(project)])
+                    Task::batch([start, self.reveal_started(pidx)])
                 }
             }
             Event::ResumeAgentAt {
@@ -7142,7 +7143,7 @@ impl App {
                 self.projects[pidx].selected = index;
                 self.active = pidx;
                 let start = self.start_fresh(pidx, index);
-                Task::batch([start, Self::reveal_later(project)])
+                Task::batch([start, self.reveal_started(pidx)])
             }
             Event::EditProcessAt { project, index } => {
                 if let Some(pidx) = self.project_index(project) {
@@ -8616,7 +8617,7 @@ impl App {
                     None => Task::none(),
                 };
                 let start = self.start_fresh(pidx, index);
-                Task::batch([start, toast, Self::reveal_later(self.projects[pidx].id)])
+                Task::batch([start, toast, self.reveal_started(pidx)])
             }
             Event::Terminal(iced_term::Event::BackendCall(term_id, cmd)) => {
                 let Some((pidx, index)) = self.entry_for_term(term_id) else {

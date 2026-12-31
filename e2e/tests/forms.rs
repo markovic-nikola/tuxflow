@@ -412,3 +412,73 @@ fn wait_for_quietly(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
     }
     false
 }
+
+/// The sidebar's search shows a closed card's rows without opening it. An
+/// agent started from the results' right-click menu keeps its card open
+/// once the search closes, as the row's own play button does.
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn an_agent_started_from_the_search_results_keeps_its_card_open() {
+    // Under the search field: the two cards' one row each.
+    const FIRST_ROW: (i16, i16) = (150, 142);
+    const SECOND_ROW: (i16, i16) = (150, 232);
+    const SIDEBAR: (u32, u32, u32, u32) = (0, 0, 290, 700);
+    let e = E2e::new("search-start");
+    // Off, or opening the second card closes the first.
+    e.settings("[sidebar]\nsingle_project_expand = false\n");
+    let agent = e.script("claude", "echo 'agent ready'\nexec sleep 600");
+    let [one, two] = ["one", "two"].map(|name| {
+        e.project(
+            name,
+            &format!(
+                "[project]\nname = \"{name}\"\n\n[[process]]\nname = \"helper\"\n\
+                 command = \"{}\"\ncategory = \"agent\"\n",
+                agent.display()
+            ),
+        )
+    });
+    let (one, two) = (one.display(), two.display());
+    let projects = e.config.join("tuxflow/projects.toml");
+    tuxflow_e2e::write(
+        &projects,
+        &format!(
+            "directories = [\"{one}\", \"{two}\"]\n\n\
+             [expanded]\n\"{one}\" = false\n\"{two}\" = false\n"
+        ),
+    );
+    let open = |key: &dyn std::fmt::Display| {
+        std::fs::read_to_string(&projects)
+            .unwrap()
+            .contains(&format!("\"{key}\" = true"))
+    };
+    let app = e.launch(&[]);
+    let (mut first, mut second) = (app.mcp("one"), app.mcp("two"));
+    app.settle();
+    app.until_changed(SIDEBAR, "the search field", || app.chord("Ctrl+F"));
+    app.until_changed(SIDEBAR, "the results", || app.type_text("helper"));
+    app.shot("results");
+    assert!(!open(&one) && !open(&two), "searching alone opens nothing");
+
+    // The second card first: a started project may move up the list.
+    menu_above_red(&app, SECOND_ROW.0, SECOND_ROW.1, 7, 4); // Resume Session
+    wait_until("the resumed agent running", T, || {
+        second
+            .status("helper")
+            .is_some_and(|s| s.status == "Running")
+    });
+    wait_until("the resumed agent's card open", T, || open(&two));
+    assert!(!open(&one), "the other result stays closed");
+    app.shot("resumed");
+
+    menu_above_red(&app, FIRST_ROW.0, FIRST_ROW.1, 7, 6); // Start / Stop
+    wait_until("the started agent running", T, || {
+        first
+            .status("helper")
+            .is_some_and(|s| s.status == "Running")
+    });
+    wait_until("the started agent's card open", T, || open(&one));
+
+    app.until_changed(SIDEBAR, "the search closed", || app.chord("Ctrl+F"));
+    app.shot("search-closed");
+    assert!(open(&one) && open(&two));
+}

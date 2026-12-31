@@ -31,7 +31,7 @@ mod widgets;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use alacritty_terminal::event::Event as AEvent;
 use alacritty_terminal::grid::Dimensions;
@@ -50,7 +50,7 @@ use tuxflow_core::host::HostState;
 use tuxflow_core::remote::host_store::{self, Connected};
 use tuxflow_core::remote::probe::ProbeError;
 use tuxflow_core::remote::tunnel::TunnelManager;
-use tuxflow_core::remote::{self, ProjectLocation};
+use tuxflow_core::remote::{self, LiveSession, ProjectLocation};
 use tuxflow_core::util::activity;
 use tuxflow_core::util::agents::{self, Resume, resume_command};
 use tuxflow_core::util::banner;
@@ -664,6 +664,9 @@ struct App {
     /// Machine-local state (geometry, recency, sidebar groups) — kept out
     /// of the synced settings/projects files; see core `config::state`.
     state: LocalState,
+    /// When the app was open before this launch: a session on a host newer
+    /// than this was started while it was closed.
+    opened_after: Option<SystemTime>,
     /// Settings view state; `Some` = the main pane shows settings.
     settings_ui: Option<settings_ui::State>,
     /// Git Changes view state; `Some` = the main pane shows it. Like
@@ -975,7 +978,7 @@ struct ProbeOk {
     /// Everything detection found, conservative or not — the pool Edit
     /// Project resolves the Hidden group from (see `detected_full`).
     detected_full: Vec<ProcessConfig>,
-    live_sessions: Vec<String>,
+    live_sessions: Vec<LiveSession>,
     /// The host's own file, read in the same round trip.
     host_state: Option<HostState>,
     /// The icon plan's result — a copy pulled into `~/.cache/tuxflow/icons/`
@@ -1113,7 +1116,7 @@ enum Event {
     /// the boot that reattaches them waited on this.
     MicBridgeReady {
         project: u64,
-        live_sessions: Vec<String>,
+        live_sessions: Vec<LiveSession>,
         result: Result<(), String>,
     },
     /// The desktop's light/dark preference changed (portal signal).
@@ -1274,7 +1277,7 @@ enum Event {
     SessionsListed {
         host: String,
         asked_at: Instant,
-        sessions: Vec<String>,
+        sessions: Vec<LiveSession>,
     },
     GitPolled {
         project: u64,
@@ -1513,6 +1516,8 @@ impl App {
         // start (see scheme.rs). `scheme::watch` below brings the real
         // answer as an event.
         let mut state = LocalState::load();
+        let opened_after = state.last_open();
+        state.mark_open();
         let system_light = state.system_light;
         theme::set_scheme(effective_light(&settings.appearance.theme, system_light));
         theme::set_accents(
@@ -1613,6 +1618,7 @@ impl App {
             next_term_id: 0,
             settings,
             state,
+            opened_after,
         };
 
         let mut tasks = Vec::new();
@@ -2308,7 +2314,11 @@ impl App {
     /// and the user has no way to tell that from a broken bridge. Boots
     /// either way; a failure lands as a notification, because every
     /// downstream symptom points nowhere near the cause.
-    fn boot_after_mic_bridge(&mut self, pidx: usize, live_sessions: Vec<String>) -> Task<Event> {
+    fn boot_after_mic_bridge(
+        &mut self,
+        pidx: usize,
+        live_sessions: Vec<LiveSession>,
+    ) -> Task<Event> {
         let Some(host) = self.projects[pidx].location.host().map(String::from) else {
             return self.boot_processes(pidx, &live_sessions);
         };
@@ -2334,7 +2344,7 @@ impl App {
     /// Start what should be up after load: sessions still alive on the host
     /// (reattach — never show "stopped" for a running detached process) and
     /// start_with_project ones (those count as user-initiated).
-    fn boot_processes(&mut self, pidx: usize, live_sessions: &[String]) -> Task<Event> {
+    fn boot_processes(&mut self, pidx: usize, live_sessions: &[LiveSession]) -> Task<Event> {
         let key = self.projects[pidx].key();
         // Before the first spawn: the socket path goes into each process's
         // environment, and the server should be answering by the time an
@@ -2342,9 +2352,14 @@ impl App {
         let mut tasks = vec![self.start_mcp(pidx)];
         for i in 0..self.projects[pidx].entries.len() {
             let name = self.projects[pidx].entries[i].config.name.clone();
-            let live = live_sessions.contains(&remote::remote_session_name(&key, &name));
-            if live {
+            let session = remote::remote_session_name(&key, &name);
+            if let Some(live) = live_sessions.iter().find(|s| s.name == session) {
                 tasks.push(self.start(pidx, i));
+                // One that was running when the app was last open leaves
+                // the card as the user left it.
+                if self.opened_after.is_some_and(|t| live.started > t) {
+                    self.show_started_elsewhere(pidx);
+                }
             } else if self.projects[pidx].entries[i].config.start_with_project {
                 tasks.push(self.start_fresh(pidx, i));
             }
@@ -2545,9 +2560,13 @@ impl App {
         );
         self.projects[pidx].entries[index].remote_fresh_next = false;
         self.keep_view(pidx, |app| app.start(pidx, index));
-        // Started by the user, just not here (their phone): show its row.
-        // Not where only one card may be open and one is: that would close
-        // the card they are working in.
+        self.show_started_elsewhere(pidx);
+    }
+
+    /// A process the user started, just not here (their phone): open its
+    /// project's card so its row shows. Not where only one card may be open
+    /// and one is: that would close the card they are working in.
+    fn show_started_elsewhere(&mut self, pidx: usize) {
         let one_at_a_time = self.settings.sidebar.single_project_expand;
         if !(one_at_a_time && self.projects.iter().any(|p| p.expanded)) {
             self.ensure_expanded(pidx);
@@ -3828,7 +3847,9 @@ impl App {
             let session = remote::remote_session_name(&key, &name);
             return Task::perform(
                 tokio::task::spawn_blocking(move || {
-                    remote::list_live_sessions(&host).contains(&session)
+                    remote::list_live_sessions(&host)
+                        .iter()
+                        .any(|s| s.name == session)
                 }),
                 move |alive| Event::HandTaskChecked {
                     project,
@@ -6541,6 +6562,7 @@ impl App {
                 }
             },
             Event::ScheduleTick => {
+                self.state.mark_open();
                 self.schedule_changed();
                 // A sync tool wrote the file: tasks added on another
                 // machine are due here too.
@@ -6593,6 +6615,7 @@ impl App {
                 position,
             } => {
                 self.save_window_state(maximized, position);
+                self.state.mark_open();
                 // Remote processes deliberately outlive us, but the
                 // microphone bridge must not: it is the one thing that stays
                 // pointed at this machine's hardware. PDEATHSIG covers the
@@ -7424,11 +7447,10 @@ impl App {
                     let found: Vec<usize> = (0..project.entries.len())
                         .filter(|&i| {
                             let entry = &project.entries[i];
-                            entry.adoptable(asked_at)
-                                && sessions.contains(&remote::remote_session_name(
-                                    &key,
-                                    &entry.config.name,
-                                ))
+                            entry.adoptable(asked_at) && {
+                                let name = remote::remote_session_name(&key, &entry.config.name);
+                                sessions.iter().any(|s| s.name == name)
+                            }
                         })
                         .collect();
                     for index in found {

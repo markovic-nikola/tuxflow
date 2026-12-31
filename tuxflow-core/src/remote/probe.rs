@@ -8,6 +8,9 @@ use crate::config::schema::TuxFlowConfig;
 use crate::detect::detector::{self, DetectedStack};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, mpsc};
+use std::time::SystemTime;
+
+use super::LiveSession;
 
 use crate::remote::fs::{ProjectFs, snapshot_many};
 
@@ -32,7 +35,7 @@ pub struct RemoteProbe {
     pub stacks: Vec<DetectedStack>,
     /// tmux sessions of this TuxFlow's naming scheme still running on the
     /// host — processes to reattach instead of showing "stopped".
-    pub live_sessions: Vec<String>,
+    pub live_sessions: Vec<LiveSession>,
     /// The host's own file (`host.toml`), when it has one: so a project
     /// loads with the definitions the host holds NOW, at no extra round
     /// trip.
@@ -176,7 +179,7 @@ fn probe_batch(host: &str, batch: &[Request]) -> Vec<ProbeResult> {
     let live_sessions = snapshot
         .extra
         .get(SESSIONS)
-        .map(|out| crate::remote::parse_live_sessions(out))
+        .map(|out| crate::remote::parse_live_sessions(out, SystemTime::now()))
         .unwrap_or_default();
     let host_state = snapshot
         .extra
@@ -210,7 +213,7 @@ fn probe_one(
     host: &str,
     fs: &dyn ProjectFs,
     conservative: bool,
-    live_sessions: Vec<String>,
+    live_sessions: Vec<LiveSession>,
 ) -> ProbeResult {
     if let Ok(content) = fs.read_to_string(loader::CONFIG_FILE) {
         return match loader::load_config_str(&content) {

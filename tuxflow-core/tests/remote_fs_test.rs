@@ -529,7 +529,13 @@ fn tmux_session_survives_client_death_and_reattaches() {
 
     // The app-restart reattach path discovers this session over ssh
     let live = list_live_sessions("testhost");
-    assert!(live.contains(&session), "live sessions: {live:?}");
+    let found = live.iter().find(|s| s.name == session);
+    let age = found
+        .unwrap_or_else(|| panic!("live sessions: {live:?}"))
+        .started
+        .elapsed()
+        .unwrap_or_default();
+    assert!(age < std::time::Duration::from_secs(60), "{live:?}");
 
     // Reattach (fresh = false). The command must NOT have re-run.
     let mut client2 = spawn_client();

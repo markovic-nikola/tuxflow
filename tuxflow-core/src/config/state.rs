@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +124,29 @@ impl LocalState {
 
     fn write_to(&self, path: &Path) {
         write_toml(self, path, "local state");
+    }
+
+    /// When the app was last open here, as far as [`LocalState::mark_open`]
+    /// said. `None` before the first mark.
+    pub fn last_open(&self) -> Option<SystemTime> {
+        std::fs::metadata(self.open_mark()?).ok()?.modified().ok()
+    }
+
+    /// The app is open now. Called while it runs, not only as it closes: a
+    /// shutdown with the window still up never closes it. A file of its own
+    /// whose time says it all, so this rewrites nothing.
+    pub fn mark_open(&self) {
+        let Some(path) = self.open_mark() else {
+            return;
+        };
+        let marked = std::fs::File::create(&path).and_then(|f| f.set_modified(SystemTime::now()));
+        if let Err(e) = marked {
+            log::warn!("cannot mark {}: {e}", path.display());
+        }
+    }
+
+    fn open_mark(&self) -> Option<PathBuf> {
+        Some(self.path.as_deref()?.with_file_name("last-open"))
     }
 
     pub fn set_last_used(&mut self, key: &str, timestamp: u64) {
@@ -309,6 +333,20 @@ directories = ["/p/one", "/p/two"]
             Some(false),
             "the synced copy wins"
         );
+    }
+
+    #[test]
+    fn the_open_mark_says_when_the_app_was_last_open() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state = LocalState::load_from(dir.path().join("state.toml"), LocalState::default);
+        assert_eq!(state.last_open(), None);
+
+        let before = SystemTime::now() - std::time::Duration::from_secs(2);
+        state.mark_open();
+        assert!(state.last_open().is_some_and(|t| t > before));
+
+        LocalState::default().mark_open();
+        assert_eq!(LocalState::default().last_open(), None);
     }
 
     #[test]

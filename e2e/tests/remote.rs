@@ -346,6 +346,35 @@ fn agent<'a>(list: &'a [serde_json::Value], title: &str) -> Option<&'a serde_jso
     list.iter().find(|a| a["title"] == title)
 }
 
+/// Starts an agent as the phone does, and hangs up once its session (named
+/// `session…`) is up on the host.
+fn phone_start(host: &Host, e: &E2e, file: &str, session: &str) {
+    let mut start = std::process::Command::new(e.root.join("bin/ssh"))
+        .args(["-tt", "-o", "BatchMode=yes", HOST])
+        .arg(phone_command(&["--start", file, "new"]))
+        .env("TUXFLOW_E2E_SANDBOX", &e.root)
+        // The terminal type the phone's ssh asks for; tmux will not attach
+        // to one without it.
+        .env("TERM", "xterm-256color")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(e.artifacts.join("phone-start.log")).unwrap())
+        .stderr(std::fs::File::create(e.artifacts.join("phone-start.err")).unwrap())
+        .spawn()
+        .unwrap();
+    wait_until("the phone's session on the host", T, || {
+        host.tmux(&["ls", "-F", "#{session_name}"])
+            .is_some_and(|s| s.lines().any(|l| l.starts_with(session)))
+    });
+    let _ = start.kill();
+    let _ = start.wait();
+}
+
+/// A project's card as projects.toml has it (where its key is written).
+fn card_open(e: &E2e, key: &str, open: bool) -> bool {
+    std::fs::read_to_string(e.config.join("tuxflow/projects.toml"))
+        .is_ok_and(|s| s.contains(&format!("\"{key}\" = {open}")))
+}
+
 /// A 16x16 PNG of one colour: a project icon for the desktop to render.
 fn png_square(path: &std::path::Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -449,32 +478,11 @@ fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
 
     // Started from the phone: the session ▶ would use, adopted by the
     // desktop without a click.
-    let mut start = std::process::Command::new(e.root.join("bin/ssh"))
-        .args(["-tt", "-o", "BatchMode=yes", HOST])
-        .arg(phone_command(&["--start", &file, "new"]))
-        .env("TUXFLOW_E2E_SANDBOX", &e.root)
-        // The terminal type the phone's ssh asks for; tmux will not attach
-        // to one without it.
-        .env("TERM", "xterm-256color")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::fs::File::create(e.artifacts.join("phone-start.log")).unwrap())
-        .stderr(std::fs::File::create(e.artifacts.join("phone-start.err")).unwrap())
-        .spawn()
-        .unwrap();
-    wait_until("the phone's session on the host", T, || {
-        host.tmux(&["ls", "-F", "#{session_name}"])
-            .is_some_and(|s| s.lines().any(|l| l.starts_with("tf-helper-")))
-    });
-    let _ = start.kill();
-    let _ = start.wait();
+    phone_start(&host, &e, &file, "tf-helper-");
     wait_status(&mut mcp, "helper", "Running");
     // Its project's closed card opened, and the other one stayed open.
     wait_until("the started project's card open", T, || {
-        let projects = e.config.join("tuxflow/projects.toml");
-        std::fs::read_to_string(projects).is_ok_and(|s| {
-            s.contains(&format!("\"{first}\" = true"))
-                && s.contains(&format!("\"{second}\" = true"))
-        })
+        card_open(&e, &first, true) && card_open(&e, &second, true)
     });
     let id = wait_for("the agent running in --json", T, || {
         let list = agents(&host, &e);
@@ -541,6 +549,67 @@ fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
         !app.capture().differs(&rest, SIDEBAR)
     });
     app.shot("ring-gone");
+}
+
+/// The desktop is closed, the phone starts an agent, the desktop opens: the
+/// project's closed card opens. One whose agent was already running when the
+/// desktop closed stays as the user left it.
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn an_agent_started_from_the_phone_opens_its_project_at_the_next_launch() {
+    let e = E2e::new("phone-launch");
+    let Some(host) = Host::start(&e) else { return };
+    let agent_sh = e.script("agent.sh", "echo ready; exec sleep 100000");
+    let project = |name: &str, agent: &str| {
+        remote_project(
+            &e,
+            name,
+            &format!(
+                "[project]\nname = \"{name}\"\n\n\
+                 [[process]]\nname = \"{agent}\"\ncommand = \"{}\"\ncategory = \"agent\"\n",
+                agent_sh.display()
+            ),
+        )
+    };
+    let (first, second) = (project("pa", "helper"), project("pb", "bot"));
+    tuxflow_e2e::write(
+        &e.config.join("tuxflow/projects.toml"),
+        &format!(
+            "directories = [\"{first}\", \"{second}\"]\n\n\
+             [expanded]\n\"{first}\" = false\n\"{second}\" = false\n"
+        ),
+    );
+    e.settings("[sidebar]\nsingle_project_expand = false\n");
+
+    let mut app = e.launch(&[]);
+    let mut mcp = app.mcp("pb");
+    mcp.tool("start_process", serde_json::json!({"process_name": "bot"}))
+        .unwrap();
+    wait_status(&mut mcp, "bot", "Running");
+    let file = wait_for("the agent in the launch list", T, || {
+        let list = agents(&host, &e);
+        Some(agent(&list, "helper")?["file"].as_str()?.to_string())
+    });
+    // Sessions are dated in whole seconds: keep each start clear of the
+    // moment the app closes.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(app.close().success());
+    drop(app);
+    std::thread::sleep(Duration::from_secs(3));
+    phone_start(&host, &e, &file, "tf-helper-");
+    assert!(card_open(&e, &first, false), "opened with no app running");
+
+    let app = e.launch(&[]);
+    wait_status(&mut app.mcp("pa"), "helper", "Running");
+    wait_status(&mut app.mcp("pb"), "bot", "Running");
+    wait_until("the started project's card open", T, || {
+        card_open(&e, &first, true)
+    });
+    app.shot("relaunched");
+    assert!(
+        card_open(&e, &second, false),
+        "a card the user closed was opened"
+    );
 }
 
 #[test]

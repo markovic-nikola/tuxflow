@@ -13,6 +13,7 @@ pub mod tunnel;
 pub mod vite;
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// Where a project's files live. Everything that touches the project
 /// filesystem or spawns its processes dispatches on this.
@@ -551,11 +552,20 @@ pub fn fetch_pane_history(host: &str, session: &str) -> String {
     }
 }
 
-/// Names of tmux sessions currently alive on `host`'s TuxFlow server —
+/// A tmux session on a host's TuxFlow server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSession {
+    pub name: String,
+    /// When it was created, on THIS machine's clock: the host reports its
+    /// own time beside each session's, so a skewed clock there cancels out.
+    pub started: SystemTime,
+}
+
+/// The tmux sessions currently alive on `host`'s TuxFlow server —
 /// processes still running detached from a previous app run. Blocking (one
 /// ssh round trip) — call from a worker thread. Empty on any failure or
 /// when the host has no tmux.
-pub fn list_live_sessions(host: &str) -> Vec<String> {
+pub fn list_live_sessions(host: &str) -> Vec<LiveSession> {
     let out = std::process::Command::new("ssh")
         .args(ssh_mux_options())
         .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
@@ -564,7 +574,7 @@ pub fn list_live_sessions(host: &str) -> Vec<String> {
         .arg(live_sessions_command())
         .output();
     match out {
-        Ok(o) => parse_live_sessions(&o.stdout),
+        Ok(o) => parse_live_sessions(&o.stdout, SystemTime::now()),
         Err(_) => Vec::new(),
     }
 }
@@ -572,14 +582,27 @@ pub fn list_live_sessions(host: &str) -> Vec<String> {
 /// What [`list_live_sessions`] runs on the host; the launch probe runs the
 /// same line inside its single round trip.
 pub(crate) fn live_sessions_command() -> String {
-    format!("tmux -L {TMUX_SOCKET} list-sessions -F '#{{session_name}}' 2>/dev/null; true")
+    format!(
+        "date +%s; tmux -L {TMUX_SOCKET} list-sessions \
+         -F '#{{session_created}} #{{session_name}}' 2>/dev/null; true"
+    )
 }
 
-pub(crate) fn parse_live_sessions(stdout: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
+/// The host's clock on the first line, then a session a line. `now` is this
+/// machine's clock as the answer arrived.
+pub(crate) fn parse_live_sessions(stdout: &[u8], now: SystemTime) -> Vec<LiveSession> {
+    let text = String::from_utf8_lossy(stdout);
+    let mut lines = text.lines();
+    let host_now: Option<u64> = lines.next().and_then(|l| l.trim().parse().ok());
+    lines
+        .filter_map(|line| {
+            let (created, name) = line.split_once(' ')?;
+            let age = host_now?.saturating_sub(created.parse().ok()?);
+            Some(LiveSession {
+                name: name.to_string(),
+                started: now.checked_sub(Duration::from_secs(age))?,
+            })
+        })
         .collect()
 }
 
@@ -1006,6 +1029,24 @@ mod tests {
             "/tmp/.tuxflow-drop-1/a_b.txt"
         );
         assert_eq!(typed_path("it's"), "'it'\\''s'");
+    }
+
+    /// A session's start is told by its age on the host, so a host whose
+    /// clock is years off still places it right on this machine's.
+    #[test]
+    fn live_sessions_start_on_this_machines_clock() {
+        use std::time::{Duration, SystemTime};
+        let now = SystemTime::now();
+        let live =
+            crate::remote::parse_live_sessions(b"1000100\n1000000 tf-a-1\n1000100 tf-b-2\n", now);
+        let started: Vec<_> = live.iter().map(|s| (s.name.as_str(), s.started)).collect();
+        assert_eq!(
+            started,
+            [("tf-a-1", now - Duration::from_secs(100)), ("tf-b-2", now)]
+        );
+        // No tmux, or no answer at all.
+        assert!(crate::remote::parse_live_sessions(b"1000100\n", now).is_empty());
+        assert!(crate::remote::parse_live_sessions(b"", now).is_empty());
     }
 
     /// The cap is the whole point: without it a workspace load opened one ssh

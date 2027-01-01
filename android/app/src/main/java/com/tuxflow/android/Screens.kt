@@ -810,6 +810,7 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
             context,
             type = { keys -> s.session.write(keys) },
             onProblem = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() },
+            projects = { listOf(s.agent.project) + model.list?.agents.orEmpty().map { it.project } },
         )
     }
     val viewClient = remember(s.session) {

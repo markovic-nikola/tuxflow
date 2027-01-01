@@ -7,6 +7,7 @@ use std::process::Command;
 use tempfile::TempDir;
 use tuxflow_core::remote::launch::{
     LAUNCH_ROOT, LaunchEntry, PICKER, icon_hash, order_script, project_dir_name, publish_script,
+    task_file,
 };
 
 fn has_tmux() -> bool {
@@ -26,6 +27,7 @@ fn entry(name: &str, category: &str, session: &str) -> LaunchEntry {
         script: "exit 0".into(),
         resume: None,
         pick: None,
+        task: None,
     }
 }
 
@@ -51,6 +53,10 @@ impl World {
             LaunchEntry {
                 script: "echo fresh >> \"$HOME/started\"".into(),
                 resume: Some("echo resume >> \"$HOME/started\"".into()),
+                task: Some(format!(
+                    "printf 'task: %s\\n' \"$(cat {})\" >> \"$HOME/started\"",
+                    task_file("tf-opencode-00000003")
+                )),
                 ..entry("opencode", "agent", "tf-opencode-00000003")
             },
         ];
@@ -774,6 +780,7 @@ fn fake_host(world: &World) {
         "#!/bin/sh\n\
          [ \"$1\" = agents ] || echo \"$*\" >> \"$HOME/host.args\"\n\
          [ \"$1\" = apply ] && cat > \"$HOME/host.stdin\"\n\
+         [ \"$1\" = prompt ] && { [ \"$2\" = gone ] && exit 1; echo \"Do $2 \\$(touch \\$HOME/pwned)\"; exit; }\n\
          [ \"$1\" = agents ] && { cat \"$HOME/host.turns\" 2>/dev/null; exit; }\n\
          echo '{\"exists\":true,\"state\":{\"format\":1,\"generation\":3,\"tasks\":{}}}'\n",
     )
@@ -860,6 +867,58 @@ fn a_serve_key_reads_and_changes_tasks_through_tuxflow_host() {
         let out = world.run(&["--serve"], &[("SSH_ORIGINAL_COMMAND", refused)]);
         assert_ne!(out.status.code(), Some(0), "{refused} must be refused");
     }
+    assert!(!world.home.path().join("pwned").exists());
+}
+
+/// A stopped agent starts on a task by its id alone: the text comes from
+/// tuxflow-host and reaches the agent as it is. A running one is refused,
+/// because its launch script would attach and the task be lost.
+#[test]
+fn the_app_starts_an_agent_on_a_task() {
+    if !has_tmux() {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let world = World::new();
+    let agent = |w: &World, n: usize| w.agents()["agents"][n].clone();
+    assert_eq!(agent(&world, 1)["task"], false, "no tuxflow-host, no tasks");
+    let file = agent(&world, 1)["file"].as_str().unwrap().to_owned();
+    fake_host(&world);
+    assert_eq!(agent(&world, 1)["task"], true);
+    assert_eq!(agent(&world, 0)["task"], false, "claude has no twin here");
+
+    let serve = |id: &str| {
+        let command = format!("~/.local/bin/tuxflow-agents --start '{file}' 'task' '{id}'");
+        world.run(&["--serve"], &[("SSH_ORIGINAL_COMMAND", &command)])
+    };
+    let out = serve("18a1f");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let started = "task: Do 18a1f $(touch $HOME/pwned)\n";
+    assert_eq!(world.started(), started);
+
+    assert_eq!(serve("gone").status.code(), Some(3), "no such task");
+    for bad in ["", "../x", "$(id)", "--since"] {
+        assert_eq!(serve(bad).status.code(), Some(2), "{bad:?} is no task id");
+    }
+    let claude = agent(&world, 0)["file"].as_str().unwrap().to_owned();
+    let out = world.run(&["--start", &claude, "task", "18a1f"], &[]);
+    assert_eq!(out.status.code(), Some(3), "no such twin");
+
+    let ok = world
+        .tmux()
+        .args(["new-session", "-d", "-s", "tf-opencode-00000003"])
+        .arg("sleep 60")
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let out = serve("18a1f");
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("running already"));
+    assert_eq!(world.started(), started, "nothing else ran");
     assert!(!world.home.path().join("pwned").exists());
 }
 

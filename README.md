@@ -193,7 +193,7 @@ command="if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/bash -lc \"$SSH_ORI
 - **Status pill** — On Android 16 and later, a Live Update says how many agents are working or waiting for you while the app is not on screen (needs Alerts on). Xiaomi shows it in its HyperIsland
 - **Alerts** — While the app is in your recent apps but not on screen, an agent whose bell goes unanswered raises a notification showing the end of its screen. Reply from the notification, or tap one of the two choices when the agent is asking a numbered question
 - **Images** — Attach a photo from the key row, the keyboard or Android's Share menu. It is shrunk and stripped of its location data, uploaded to the host and its path handed to the agent, as a file dropped on the desktop would be
-- **Tasks** — The host's tasks on one agenda, grouped by day, with the next one under each project and a calendar badge in the header for overdue and today. Add a task, tick it off, delete it, or hand it to a running agent of its project, which opens that agent's terminal
+- **Tasks** — The host's tasks on one agenda, grouped by day, with the next one under each project and a calendar badge in the header for overdue and today. Add a task, tick it off, delete it, hand it to a running agent of its project, or start a stopped one on it; either opens that agent's terminal
 - **Login** — The app makes its own key in the Android Keystore, where it never leaves the phone, and trusts the host key on first connection. It shows the `authorized_keys` line to add on the host, which limits the key to the picker: no shell, no forwarding
 
 ```

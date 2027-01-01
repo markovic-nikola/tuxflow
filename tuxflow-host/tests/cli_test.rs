@@ -183,3 +183,27 @@ fn a_backup_is_put_back_by_restore_under_a_newer_generation() {
     assert_eq!(state["state"]["generation"], 3);
     assert_eq!(run(dir.path(), &["restore"], "").status.code(), Some(1));
 }
+
+/// What the picker starts an agent on: the text `get --prompts` carries,
+/// bare, for one task.
+#[test]
+fn prompt_prints_one_tasks_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = r#"{"tasks":{"18a":{"project":"/srv/app","title":"Renew \"cert\"","date":"2026-12-22","notes":"line one\nline two"}}}"#;
+    run(dir.path(), &["import"], first);
+    let out = run(dir.path(), &["prompt", "18a"], "");
+    assert!(out.status.success());
+    let text = stdout(&out);
+    assert!(
+        text.starts_with("Renew \"cert\"\n\nline one\nline two\n\n(This is task 18a "),
+        "{text}"
+    );
+    let all = run(dir.path(), &["get", "--prompts"], "");
+    let all: serde_json::Value = serde_json::from_str(&stdout(&all)).unwrap();
+    assert_eq!(all["prompts"]["18a"], text);
+
+    let gone = run(dir.path(), &["prompt", "18b"], "");
+    assert_eq!(gone.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&gone.stderr).contains("no longer on the schedule"));
+    assert_eq!(run(dir.path(), &["prompt"], "").status.code(), Some(1));
+}

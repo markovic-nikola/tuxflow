@@ -371,7 +371,9 @@ Each phase ships on its own and leaves the app working.
   already has.
 - Hand a task to a STOPPED agent from the phone: start it with the prompt on
   its command line (a launch-file twin; keys typed into a starting agent are
-  lost, so it can't be start-then-type).
+  lost, so it can't be start-then-type). *Built 2027-01-01: the twin reads
+  the prompt from a file the picker fills from `tuxflow-host prompt <id>`,
+  since it is written before anyone knows the task.*
 - Launch lists built on the host from `host.toml` instead of being pushed
   by the desktop. Today they depend on desktop-side settings (spawn env, the
   usage status line, the MCP socket), which would have to move too.

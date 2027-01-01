@@ -36,7 +36,14 @@ import java.time.LocalDateTime
 sealed interface Screen {
     data object Setup : Screen
     data object Agents : Screen
-    data class Terminal(val agent: Agent, val command: String, val session: TerminalSession) : Screen
+
+    /** [keyboardDown]: it opens without the keyboard even where that was up before ([keepKeyboardDown]). */
+    data class Terminal(
+        val agent: Agent,
+        val command: String,
+        val session: TerminalSession,
+        val keyboardDown: Boolean = false,
+    ) : Screen
 }
 
 /** Everything the screens show, kept across rotation. */
@@ -464,6 +471,40 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var startingTask = false
+
+    /**
+     * [agent] (stopped) started on the task, as the desktop's "Start with
+     * task": a new conversation with the task as its first message, and its
+     * terminal. Only the id is sent. One that runs by now (the desktop or
+     * another phone started it) is left alone, since a start would attach to
+     * it and drop the task: the sheet stays up, offering to hand it over.
+     */
+    fun startWithTask(id: String, agent: Agent) {
+        val r = remote ?: return
+        if (startingTask) return
+        startingTask = true
+        viewModelScope.launch {
+            try {
+                if (liveId(r, agent) != null) {
+                    load()
+                    Toast.makeText(getApplication(), "${agent.title} is running already. You can hand it the task.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                taskOpen = null
+                agendaOpen = false
+                // It has its work: nothing to type.
+                openTerminal(agent, Remote.startTaskCommand(agent, id), keyboardDown = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(getApplication(), "${agent.title} did not start: ${describe(e)}", Toast.LENGTH_LONG).show()
+            } finally {
+                startingTask = false
+            }
+        }
+    }
+
     fun trustHostKey() {
         val k = hostKey ?: return
         val s = server ?: return
@@ -552,7 +593,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var lastOpened by mutableStateOf(app.getSharedPreferences(LIST_PREFS, Context.MODE_PRIVATE).getString(LAST_OPENED, null))
         private set
 
-    private fun openTerminal(agent: Agent, command: String) {
+    private fun openTerminal(agent: Agent, command: String, keyboardDown: Boolean = false) {
         val r = remote ?: return
         if (lastOpened != agent.dir) {
             lastOpened = agent.dir
@@ -585,7 +626,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         AlertService.dismiss(getApplication(), agent.session)
         endedWith = null
         reconnecting = false
-        show(Screen.Terminal(agent, command, session))
+        show(Screen.Terminal(agent, command, session, keyboardDown))
     }
 
     /** Whether the server's tuxflow-agents takes images (`--upload`). */

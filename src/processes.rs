@@ -636,12 +636,12 @@ pub fn launch_entry(
     // The same launch around the agent's resume commands, for the picker's
     // "continue" and "pick a conversation" (the desktop's Resume Session
     // spawns the first of them through `command_override`).
-    let resumed = |how| {
+    // And around its first message, for a task the phone starts it with.
+    let twin = |command: Option<String>| {
         if config.category != ProcessCategory::Agent {
             return None;
         }
-        let command = agents::resume_command(&config.command, how)?;
-        let command = agent_command(config, &command, usage_line);
+        let command = agent_command(config, &command?, usage_line);
         Some(remote::remote_launch_script(
             &remote_dir,
             &env,
@@ -651,7 +651,18 @@ pub fn launch_entry(
             false,
         ))
     };
-    let (resume, pick) = (resumed(agents::Resume::Last), resumed(agents::Resume::Pick));
+    let resume = twin(agents::resume_command(
+        &config.command,
+        agents::Resume::Last,
+    ));
+    let pick = twin(agents::resume_command(
+        &config.command,
+        agents::Resume::Pick,
+    ));
+    let task = twin(agents::prompt_file_command(
+        &config.command,
+        &remote::launch::task_file(&session),
+    ));
     Some(remote::launch::LaunchEntry {
         name: config.name.clone(),
         title: configured_label(config).to_string(),
@@ -665,6 +676,7 @@ pub fn launch_entry(
         script,
         resume,
         pick,
+        task,
     })
 }
 
@@ -1020,8 +1032,13 @@ mod tests {
         assert_eq!(launch.category, "agent");
         // The twins differ from the fresh launch by the agent's command
         // alone: same session, same environment.
-        for (twin, flag) in [(&launch.resume, "--continue"), (&launch.pick, "--resume")] {
-            let twin = twin.as_ref().expect("claude resumes both ways");
+        let first_message = format!("\"$(cat {})\"", remote::launch::task_file(&launch.session));
+        for (twin, flag) in [
+            (&launch.resume, "--continue"),
+            (&launch.pick, "--resume"),
+            (&launch.task, first_message.as_str()),
+        ] {
+            let twin = twin.as_ref().expect("claude has every twin");
             assert_ne!(twin, &launch.script);
             assert_eq!(
                 twin.replace(&format!(" {flag}"), ""),

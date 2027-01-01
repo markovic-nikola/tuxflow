@@ -245,5 +245,8 @@ class Remote(@Volatile var server: Server, private val keepAliveSecs: Int = 15) 
         fun attachCommand(agent: Agent) = "$PICKER --attach '${agent.id}'"
 
         fun startCommand(agent: Agent, how: String) = "$PICKER --start '${agent.file}' '$how'"
+
+        /** A new conversation on task [id]; the host looks its text up. */
+        fun startTaskCommand(agent: Agent, id: String) = "${startCommand(agent, "task")} '$id'"
     }
 }

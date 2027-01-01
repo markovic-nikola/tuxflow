@@ -25,8 +25,11 @@
 //! An agent that can resume an earlier conversation has up to two twins
 //! beside its `.sh`, same headers and session name, only the agent's
 //! command differing: `NN-<session>.resume` (continue the last one) and
-//! `NN-<session>.pick` (the agent's own chooser). A reader globbing `*.sh`
-//! never sees them, so they needed no [`FORMAT`] bump.
+//! `NN-<session>.pick` (the agent's own chooser). One that can start with a
+//! first message has `NN-<session>.task`, which starts a new conversation on
+//! whatever [`task_file`] holds: the picker writes a scheduled task there
+//! and runs it. A reader globbing `*.sh` never sees any of them, so they
+//! needed no [`FORMAT`] bump.
 //!
 //! Beside the project directories, `order` ([`order_script`]) lists them
 //! in the sidebar's order for the phone app.
@@ -131,6 +134,9 @@ pub struct LaunchEntry {
     pub resume: Option<String>,
     /// Likewise for the agent's own conversation chooser.
     pub pick: Option<String>,
+    /// The same script starting the agent on the message in [`task_file`]
+    /// (`util::agents::prompt_file_command`), where it takes one.
+    pub task: Option<String>,
 }
 
 /// Extension of the launch file a client starts a fresh run from.
@@ -139,6 +145,18 @@ pub const EXT_FRESH: &str = "sh";
 pub const EXT_RESUME: &str = "resume";
 /// Extension of the twin that opens the agent's conversation chooser.
 pub const EXT_PICK: &str = "pick";
+/// Extension of the twin that starts the agent on a scheduled task.
+pub const EXT_TASK: &str = "task";
+
+/// Where the picker leaves the task an agent is about to start with, one
+/// file per session (its `TASKS`).
+const TASK_DIR: &str = ".local/state/tuxflow/agents/tasks";
+
+/// The file a session's [`EXT_TASK`] twin reads its first message from, as
+/// a shell word on the host. Session names are slugs, so it needs no quotes.
+pub fn task_file(session: &str) -> String {
+    format!("~/{TASK_DIR}/{session}")
+}
 
 /// The project's directory under [`LAUNCH_ROOT`]: a hash of its key, since
 /// two projects may share a basename.
@@ -194,6 +212,7 @@ pub fn publish_script(
             (EXT_FRESH, Some(&entry.script)),
             (EXT_RESUME, entry.resume.as_ref()),
             (EXT_PICK, entry.pick.as_ref()),
+            (EXT_TASK, entry.task.as_ref()),
         ];
         for (ext, script) in variants {
             let Some(script) = script else { continue };
@@ -375,6 +394,7 @@ mod tests {
             script: script.into(),
             resume: None,
             pick: None,
+            task: None,
         }
     }
 
@@ -495,6 +515,7 @@ mod tests {
             LaunchEntry {
                 resume: Some("claude --continue".into()),
                 pick: Some("claude --resume".into()),
+                task: Some("claude \"$(cat x)\"".into()),
                 ..entry("claude", "tf-claude-1234abcd", "claude")
             },
             LaunchEntry {
@@ -511,13 +532,17 @@ mod tests {
         let fresh = read("00-tf-claude-1234abcd.sh").unwrap();
         let resume = read("00-tf-claude-1234abcd.resume").unwrap();
         let pick = read("00-tf-claude-1234abcd.pick").unwrap();
+        let task = read("00-tf-claude-1234abcd.task").unwrap();
         assert!(resume.ends_with("\nclaude --continue\n"));
         assert!(pick.ends_with("\nclaude --resume\n"));
+        assert!(task.ends_with("\nclaude \"$(cat x)\"\n"));
         let headers = |s: &str| s.lines().take(6).map(String::from).collect::<Vec<_>>();
         assert_eq!(headers(&fresh), headers(&resume), "same session, same row");
         assert_eq!(headers(&fresh), headers(&pick));
+        assert_eq!(headers(&fresh), headers(&task));
         assert!(read("01-tf-opencode-00000002.resume").is_some());
         assert!(read("01-tf-opencode-00000002.pick").is_none());
+        assert!(read("01-tf-opencode-00000002.task").is_none());
     }
 
     #[test]

@@ -348,10 +348,10 @@ fn agent<'a>(list: &'a [serde_json::Value], title: &str) -> Option<&'a serde_jso
 
 /// Starts an agent as the phone does, and hangs up once its session (named
 /// `session…`) is up on the host.
-fn phone_start(host: &Host, e: &E2e, file: &str, session: &str) {
+fn phone_start(host: &Host, e: &E2e, start: &[&str], session: &str) {
     let mut start = std::process::Command::new(e.root.join("bin/ssh"))
         .args(["-tt", "-o", "BatchMode=yes", HOST])
-        .arg(phone_command(&["--start", file, "new"]))
+        .arg(phone_command(&[&["--start"], start].concat()))
         .env("TUXFLOW_E2E_SANDBOX", &e.root)
         // The terminal type the phone's ssh asks for; tmux will not attach
         // to one without it.
@@ -478,7 +478,7 @@ fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
 
     // Started from the phone: the session ▶ would use, adopted by the
     // desktop without a click.
-    phone_start(&host, &e, &file, "tf-helper-");
+    phone_start(&host, &e, &[&file, "new"], "tf-helper-");
     wait_status(&mut mcp, "helper", "Running");
     // Its project's closed card opened, and the other one stayed open.
     wait_until("the started project's card open", T, || {
@@ -551,6 +551,75 @@ fn the_phone_picker_lists_starts_and_answers_the_desktops_agents() {
     app.shot("ring-gone");
 }
 
+/// A task on the phone, its project's agent stopped: started from the task's
+/// sheet, the agent gets the host's text for it as its first message, and
+/// the desktop adopts it. While it runs a second start is refused.
+#[test]
+#[ignore = "e2e: run scripts/e2e.sh"]
+fn a_task_on_the_phone_starts_its_projects_stopped_agent() {
+    let e = E2e::new("phone-task");
+    let Some(host) = Host::start(&e) else { return };
+    let r = e.root.display();
+    // Named claude: which agents take a first message goes by the program.
+    let agent_sh = e.script(
+        "claude",
+        &format!("printf '%s\\0' \"$@\" > {r}/claude.args\necho 'agent ready'\nexec sleep 600"),
+    );
+    let url = remote_project(
+        &e,
+        "pt",
+        &format!(
+            "[project]\nname = \"pt\"\n\n\
+             [[process]]\nname = \"helper\"\ncommand = \"{} --model opus\"\ncategory = \"agent\"\n",
+            agent_sh.display()
+        ),
+    );
+    tuxflow_e2e::write(
+        &e.config.join("tuxflow/schedule.toml"),
+        &format!(
+            "[tasks.seeded]\nproject = \"{url}\"\ntitle = \"Fix the 'login' bug; $(touch {r}/pwned)\"\n\
+             notes = \"first `line`\\nsecond \\\"line\\\"\"\ndate = \"2030-01-15\"\n"
+        ),
+    );
+    let bin = tuxflow_e2e::workspace().join("target/release/tuxflow-host");
+    let app = e.launch_with(&[&url], &[("TUXFLOW_HOST_BIN", bin.to_str().unwrap())]);
+    let mut mcp = app.mcp("pt");
+
+    let prompt = wait_for("the task on the phone", T, || {
+        let state = host.ssh(
+            &e,
+            &format!("{} 2>/dev/null || true", phone_command(&["--state"])),
+        );
+        let state: serde_json::Value = serde_json::from_str(&state).ok()?;
+        state["prompts"]["seeded"].as_str().map(String::from)
+    });
+    let file = wait_for("an agent the phone can start on it", T, || {
+        let list = agents(&host, &e);
+        let a = agent(&list, "helper")?;
+        (a["task"] == true && a["running"] == false).then(|| a["file"].as_str().unwrap().into())
+    });
+    let file: String = file;
+
+    phone_start(&host, &e, &[&file, "task", "seeded"], "tf-helper-");
+    wait_until("the task as the agent's first argument", T, || {
+        let args = e.read("claude.args");
+        let args: Vec<&str> = args.split('\0').collect();
+        args.len() > 3 && args[0] == prompt && args[1..3] == ["--model", "opus"]
+    });
+    assert!(!e.path("pwned").exists(), "the task's text was run");
+    wait_status(&mut mcp, "helper", "Running");
+    app.shot("adopted");
+
+    let again = host.ssh(
+        &e,
+        &format!(
+            "{} 2>&1 || true",
+            phone_command(&["--start", &file, "task", "seeded"])
+        ),
+    );
+    assert!(again.contains("running already"), "{again}");
+}
+
 /// The desktop is closed, the phone starts an agent, the desktop opens: the
 /// project's closed card opens. One whose agent was already running when the
 /// desktop closed stays as the user left it.
@@ -596,7 +665,7 @@ fn an_agent_started_from_the_phone_opens_its_project_at_the_next_launch() {
     assert!(app.close().success());
     drop(app);
     std::thread::sleep(Duration::from_secs(3));
-    phone_start(&host, &e, &file, "tf-helper-");
+    phone_start(&host, &e, &[&file, "new"], "tf-helper-");
     assert!(card_open(&e, &first, false), "opened with no app running");
 
     let app = e.launch(&[]);

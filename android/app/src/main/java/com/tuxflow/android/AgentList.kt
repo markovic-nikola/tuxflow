@@ -137,6 +137,8 @@ data class Agent(
     val icon: String? = null,
     val resume: Boolean = false,
     val pick: Boolean = false,
+    /** It can be started on a scheduled task (`--start … task <id>`). */
+    val task: Boolean = false,
     /** Absent while the user's answer is the last thing that happened, and when not known. */
     val turn: Turn? = null,
 ) {

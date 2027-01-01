@@ -896,7 +896,10 @@ private fun TerminalScreen(model: AppModel, s: Screen.Terminal, wide: Boolean = 
                     // Focus once attached to the window: before that the request is
                     // dropped, keys go to the focused Compose button instead, and an
                     // Enter meant for the agent "clicks" the back arrow.
-                    post { requestFocus() }
+                    post {
+                        requestFocus()
+                        if (s.keyboardDown) keepKeyboardDown(this)
+                    }
                 }
             },
             update = {

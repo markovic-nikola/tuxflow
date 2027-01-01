@@ -1,6 +1,8 @@
 package com.tuxflow.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentListTest {
@@ -138,5 +140,18 @@ class AgentListTest {
         val a = AgentList.parse(text).agents.single()
         assertEquals("finished, 1 shell still running", a.outcome)
         assertEquals(AgentState.Background, a.state(100))
+    }
+
+    @Test
+    fun an_agent_starts_on_a_task_by_its_id_where_the_server_can() {
+        fun agents(extra: String) = AgentList.parse(
+            """{"protocol":3,"can":["start","tasks"],"now":0,"agents":[
+            {"file":"0f/00-tf-a-1.sh","project":"a","dir":"/srv/a","title":"claude","session":"tf-a-1","running":false$extra}]}""",
+        ).agents.single()
+        val a = agents(""","task":true""")
+        assertTrue(a.task)
+        assertEquals("~/.local/bin/tuxflow-agents --start '0f/00-tf-a-1.sh' 'task' '18a1f'", Remote.startTaskCommand(a, "18a1f"))
+        // A server from before it says nothing about it.
+        assertFalse(agents("").task)
     }
 }

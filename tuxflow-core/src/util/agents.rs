@@ -184,8 +184,26 @@ pub fn has_shell_plumbing(command: &str) -> bool {
 /// session open (Aider's `--message` exits after answering), for command
 /// lines with shell plumbing, and for prompts over [`PROMPT_ARG_MAX`].
 pub fn initial_prompt_command(command: &str, prompt: &str) -> Option<String> {
+    if prompt.trim().is_empty() || prompt.len() > PROMPT_ARG_MAX {
+        return None;
+    }
+    with_first_message(command, &crate::remote::sh_quote(prompt))
+}
+
+/// [`initial_prompt_command`] with the message read from `path` when the
+/// agent starts, for a launch written before anyone knows the message (the
+/// host's launch lists). `path` goes into the line as it is, so that a `~`
+/// expands on the machine that runs it: no spaces or quotes. What a command
+/// substitution yields inside double quotes is one argument, never read
+/// again as shell, whatever the file says.
+pub fn prompt_file_command(command: &str, path: &str) -> Option<String> {
+    with_first_message(command, &format!("\"$(cat {path})\""))
+}
+
+/// `message`, already one shell word, where each agent takes its first one.
+fn with_first_message(command: &str, message: &str) -> Option<String> {
     let command = command.trim();
-    if prompt.trim().is_empty() || prompt.len() > PROMPT_ARG_MAX || has_shell_plumbing(command) {
+    if has_shell_plumbing(command) {
         return None;
     }
     let token = command.split_whitespace().next()?;
@@ -196,11 +214,10 @@ pub fn initial_prompt_command(command: &str, prompt: &str) -> Option<String> {
         AgentKind::OpenCode => "--prompt ",
         AgentKind::Unknown => return None,
     };
-    let quoted = crate::remote::sh_quote(prompt);
     Some(if args.is_empty() {
-        format!("{token} {flag}{quoted}")
+        format!("{token} {flag}{message}")
     } else {
-        format!("{token} {flag}{quoted} {args}")
+        format!("{token} {flag}{message} {args}")
     })
 }
 
@@ -307,6 +324,31 @@ mod tests {
         assert!(!takes_initial_prompt("aider"));
         let long = "x".repeat(PROMPT_ARG_MAX + 1);
         assert_eq!(initial_prompt_command("claude", &long), None);
+    }
+
+    #[test]
+    fn a_first_message_can_come_from_a_file_read_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("task");
+        // Longer than a command line written ahead could carry.
+        let prompt = format!(
+            "Fix the 'login' \"bug\"; `x` $(exit 1) $HOME\n\n- {}",
+            "notes; ".repeat(2000)
+        );
+        let prompt = prompt.trim_end();
+        std::fs::write(&path, format!("{prompt}\n")).unwrap();
+        let path = path.to_str().unwrap();
+        let line = prompt_file_command("claude --model opus", path).unwrap();
+        assert!(
+            !has_shell_plumbing(&line),
+            "the status line can still be added"
+        );
+        assert_eq!(args_of(&line, "claude"), [prompt, "--model", "opus"]);
+        let line = prompt_file_command("gemini", path).unwrap();
+        assert_eq!(args_of(&line, "gemini"), ["-i", prompt]);
+        for none in ["aider", "", "claude | tee log"] {
+            assert_eq!(prompt_file_command(none, path), None, "{none:?}");
+        }
     }
 
     #[test]

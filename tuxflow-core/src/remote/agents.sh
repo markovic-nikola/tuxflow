@@ -45,8 +45,9 @@
 # names or the tmux setup is worked out here — only the file headers are
 # read, and FORMAT below must match core's `launch::FORMAT`. Resuming is
 # the same: beside an agent's <file>.sh the desktop writes <file>.resume
-# and <file>.pick where the agent has such a command, and which agents do
-# is its table, not this script's.
+# and <file>.pick where the agent has such a command, and <file>.task where
+# it can start on a first message; which agents do is its table, not this
+# script's.
 #
 # Testing: point it at a scratch server, never the live one —
 #   TUXFLOW_TMUX_SOCKET=scratch TUXFLOW_LAUNCH_DIR=/tmp/lists tuxflow-agents --list
@@ -69,6 +70,8 @@ REFRESH_SECS=15 # list redraw; r redraws at once
 STATE=$HOME/.local/state/tuxflow/agents
 CLIENTS=$STATE/clients # <picker pid> -> its terminal, for --bell to ring
 RANG=$STATE/rang       # <session>, touched by --bell, cleared on attach
+# <session>: the task its .task twin starts on (launch.rs TASK_DIR).
+TASKS=$STATE/tasks
 SELF=$(realpath -s "$0")
 
 # The alert-bell hook names the picker that set it, and on the live server
@@ -493,6 +496,13 @@ pick_project() {
 #                                  start a stopped agent from its launch file
 #                                  (<file> as --json names it), or one of its
 #                                  twins; attaches like ▶ on the desktop would
+#   --start <file> task <task id>  the same, a new conversation on a task of
+#                                  the host's schedule: only its id travels,
+#                                  the text is tuxflow-host's. Refused while
+#                                  the agent runs, where a start would attach
+#                                  and the task be lost (--send hands it
+#                                  over). Offered per agent, as --json's
+#                                  "task"
 #   --watch [delay]                stay connected for alerts: --json's line
 #                                  now, again whenever the agents whose bell
 #                                  has gone unanswered for <delay> seconds
@@ -570,7 +580,7 @@ json_q() {
 }
 
 emit_json() {
-    local now f d session title rang sep="" can line n=0 resume pick
+    local now f d session title rang sep="" can line n=0 resume pick task
     local id name path attached activity created host summary pn pd pi at
     local -A sid=() sact=() satt=() ssum=() smade=() turn=() pname=() pdir=() picon=() rank=()
     # Not one fork per agent: the app waits for this on every start, and a
@@ -639,10 +649,11 @@ emit_json() {
         fi
         [[ -n ${rank[$d]+x} ]] && printf ',"rank":%d' "${rank[$d]}"
         [[ -n ${picon[$d]:-} ]] && { json_q "${picon[$d]}"; printf ',"icon":%s' "$REPLY"; }
-        resume=false pick=false
+        resume=false pick=false task=false
         [[ -f ${f%.sh}.resume ]] && resume=true
         [[ -f ${f%.sh}.pick ]] && pick=true
-        printf ',"rang":%d,"resume":%s,"pick":%s}' "${rang:-0}" "$resume" "$pick"
+        [[ -f ${f%.sh}.task && -x $HOST_BIN ]] && task=true
+        printf ',"rang":%d,"resume":%s,"pick":%s,"task":%s}' "${rang:-0}" "$resume" "$pick" "$task"
         sep=,
     done < <(agent_files "$LAUNCH"/*/*.sh)
     printf ']}\n'
@@ -769,7 +780,7 @@ app_icon() {
 }
 
 app_start() {
-    local key=$1 how=${2:-new} file
+    local key=$1 how=${2:-new} task=${3:-} file session
     # A name --json handed out: <project dir>/<file>.sh, never a path that
     # could step outside the launch lists.
     [[ $key =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.sh$ && $key != *..* ]] ||
@@ -779,11 +790,21 @@ app_start() {
         app_fail "no such agent: $key" 3
     case $how in
         new) ;;
-        resume | pick) file=${file%.sh}.$how ;;
-        *) app_fail "start how? new, resume or pick, not $how" ;;
+        resume | pick | task) file=${file%.sh}.$how ;;
+        *) app_fail "start how? new, resume, pick or task, not $how" ;;
     esac
     [[ -f $file ]] || app_fail "this agent has no $how" 3
-    rm -f "$RANG/$(header "$file" session)"
+    session=$(header "$file" session)
+    if [[ $how == task ]]; then
+        [[ $task =~ ^[A-Za-z0-9_]+$ ]] || app_fail "not a task: $task"
+        [[ -x $HOST_BIN ]] || app_fail "this server keeps no tasks" 3
+        tmux -L "$SOCK" has-session -t "=$session" 2>/dev/null &&
+            app_fail "this agent is running already: hand it the task instead" 3
+        mkdir -p "$TASKS"
+        # The binary says why itself when it has no such task.
+        (umask 077 && "$HOST_BIN" prompt "$task" >"$TASKS/$session") || exit 3
+    fi
+    rm -f "$RANG/$session"
     prime
     exec "${SHELL:-/bin/sh}" "$file"
 }
@@ -843,7 +864,7 @@ app_serve() {
         --json\|1) emit_json; exit 0 ;;
         --list\|1) draw; exit 0 ;;
         --attach\|2) app_attach "${argv[1]}" ;;
-        --start\|2 | --start\|3) app_start "${argv[1]}" "${argv[2]:-new}" ;;
+        --start\|2 | --start\|3 | --start\|4) app_start "${argv[1]}" "${argv[2]:-new}" "${argv[3]:-}" ;;
         --watch\|1 | --watch\|2) app_watch "${argv[1]:-30}" ;;
         --peek\|2) app_peek "${argv[1]}"; exit 0 ;;
         --peek\|3) app_peek "${argv[1]}" "${argv[2]}"; exit 0 ;;
@@ -860,7 +881,7 @@ app_serve() {
 case ${1:-} in
     --json) emit_json; exit 0 ;;
     --attach) app_attach "${2:?session id}" ;;
-    --start) app_start "${2:?launch file}" "${3:-new}" ;;
+    --start) app_start "${2:?launch file}" "${3:-new}" "${4:-}" ;;
     --watch) app_watch "${2:-30}" ;;
     --peek) app_peek "${2:?session id}" "${3:-20}"; exit 0 ;;
     --send) app_send "${2:?session id}" "${3:?keys or text}" ;;

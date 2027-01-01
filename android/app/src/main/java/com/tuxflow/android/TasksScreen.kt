@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -264,7 +265,11 @@ internal fun TaskSheet(model: AppModel, id: String) {
     }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = { model.closeTask() }, containerColor = Tf.Raised) {
-        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Scrolls: long notes and a button per agent can outgrow a screen on its side.
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(t.title, color = Tf.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             val late = t.isLate(agenda.now)
             Text(
@@ -285,12 +290,16 @@ internal fun TaskSheet(model: AppModel, id: String) {
                 model.closeTask()
             }
             if (!t.isDone) {
-                val running = model.list?.agents?.filter { it.dir == t.project && it.running }.orEmpty()
-                if (running.isEmpty()) {
+                val (running, stopped) = model.list?.agents?.filter { it.dir == t.project }.orEmpty().partition { it.running }
+                val startable = stopped.filter { it.task }
+                if (running.isEmpty() && startable.isEmpty()) {
                     Text("Start an agent in ${model.projectName(t.project)} to hand this task to it.", color = Tf.Dim, fontSize = 12.5.sp, modifier = Modifier.padding(4.dp))
                 }
                 for (a in running) {
                     SheetAction("→", "Hand to ${a.title}", a.summary.ifBlank { "Typed into it, with how to tick it off" }) { model.handTask(id, a) }
+                }
+                for (a in startable) {
+                    SheetAction("▶", "Start ${a.title} with this task", "New conversation, works on it right away") { model.startWithTask(id, a) }
                 }
             }
             SheetAction("✕", "Delete", "From the server, for every machine", danger = true) { confirmDelete = true }

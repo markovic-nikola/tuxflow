@@ -13,6 +13,8 @@
 //! tuxflow-host import                the first state on stdin; prints it
 //! tuxflow-host restore <file>        put a copy back (by hand: a backup from
 //!                                    backups/ beside the file); prints it
+//! tuxflow-host prompt <task id>      what starting an agent on the task types, as
+//!                                    plain text
 //! tuxflow-host agents                each agent's turn as its hooks left it, a
 //!                                    line per tmux session, tab-separated:
 //!                                    session, epoch seconds, the turn as JSON
@@ -28,6 +30,7 @@ use std::io::Read;
 use std::process::ExitCode;
 
 use tuxflow_model::agent_turn;
+use tuxflow_model::config::schedule::agent_prompt;
 use tuxflow_model::host::{self, ApplyRequest, HostState, Version};
 
 fn main() -> ExitCode {
@@ -104,6 +107,15 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
             [from] => json(&host::restore(&dir, std::path::Path::new(from))?),
             _ => Err(USAGE.into()),
         },
+        "prompt" => {
+            let [id] = flags else {
+                return Err(USAGE.into());
+            };
+            let snapshot = host::read(&dir)?;
+            let task = snapshot.state.tasks.get(*id);
+            let task = task.ok_or("that task is no longer on the schedule")?;
+            Ok(Some(agent_prompt(id, task)))
+        }
         "agents" if flags.is_empty() => {
             let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
             let mut lines = Vec::new();
@@ -118,7 +130,8 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
 }
 
 const USAGE: &str = "usage: tuxflow-host version | get [--since <gen>] [--prompts] \
-                     | apply [--tasks-only] | import | restore <file> | agents";
+                     | apply [--tasks-only] | import | restore <file> \
+                     | prompt <task id> | agents";
 
 fn stdin_json<T: serde::de::DeserializeOwned>() -> Result<T, String> {
     let mut text = String::new();

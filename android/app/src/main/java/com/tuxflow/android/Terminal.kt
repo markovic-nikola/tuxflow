@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -225,6 +226,30 @@ class SessionCallbacks(
     override fun logVerbose(tag: String, message: String) { Log.v(tag, message) }
     override fun logStackTraceWithMessage(tag: String, message: String, e: Exception) { Log.e(tag, message, e) }
     override fun logStackTrace(tag: String, e: Exception) { Log.e(tag, "error", e) }
+}
+
+/**
+ * Keeps the keyboard down as [view] opens. A terminal never raises it by
+ * itself, but Android brings back one that was up (the list's search, the
+ * terminal beside it) when a sheet over the window closes, which is as the
+ * window gets its focus back: so it is hidden right after that.
+ */
+fun keepKeyboardDown(view: TerminalView) {
+    val hide = Runnable {
+        view.context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
+    }
+    if (view.hasWindowFocus()) {
+        view.post(hide)
+        return
+    }
+    val observer = view.viewTreeObserver
+    observer.addOnWindowFocusChangeListener(object : ViewTreeObserver.OnWindowFocusChangeListener {
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            if (!hasFocus) return
+            view.viewTreeObserver.removeOnWindowFocusChangeListener(this)
+            view.post(hide)
+        }
+    })
 }
 
 /** Shows the soft keyboard for [view], or hides it when [shown]. */

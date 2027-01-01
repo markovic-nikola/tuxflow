@@ -162,7 +162,7 @@ private fun AppScreens(model: AppModel, wide: Boolean) {
                     }
                 } else if (wide) {
                     Box(Modifier.weight(1f).fillMaxHeight()) {
-                        CenterNote("Pick an agent", "Its terminal opens here, beside the list.")
+                        CenterNote("Pick an agent", "Its terminal opens here, beside the list.", logo = true)
                     }
                 }
             }
@@ -1156,9 +1156,21 @@ private fun Sweep(modifier: Modifier) {
 @Composable
 internal fun Body(text: String) = Text(text, color = Tf.Secondary, fontSize = 13.5.sp, lineHeight = 20.sp)
 
+/** [logo] puts the Tux above it, faint as on the desktop's empty pane (`welcome_pane`). */
 @Composable
-private fun CenterNote(title: String, body: String? = null) {
+private fun CenterNote(title: String, body: String? = null, logo: Boolean = false) {
     Column(Modifier.fillMaxSize().padding(36.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        if (logo) {
+            // Weighted, so the text is measured first: with the keyboard up
+            // on a small tablet it is the logo that shrinks. The drawable's own
+            // empty margin is the gap under it.
+            Icon(
+                painterResource(R.drawable.ic_notification),
+                contentDescription = null,
+                tint = Tf.Dim.copy(alpha = 0.45f),
+                modifier = Modifier.weight(1f, fill = false).size(224.dp),
+            )
+        }
         Text(title, color = Tf.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         if (body != null) {
             Spacer(Modifier.height(8.dp))
